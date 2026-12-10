@@ -11,8 +11,7 @@ const ASSETS = [
   'app.js',
   'firebase-config.js',
   'manifest.webmanifest',
-  'icon-192.png',
-  'icon-512.png'
+  'icon.svg'
 ];
 
 self.addEventListener('install', (event) => {
