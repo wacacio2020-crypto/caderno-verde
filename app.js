@@ -98,6 +98,8 @@ const state = {
   viewTag: null,
   query: '',
   sort: 'updated',
+  selectMode: false,            // seleção em lote na lista de notas
+  selectedIds: [],              // ids das notas selecionadas no modo lote
   kanbanGroup: 'priority',  // 'priority' | 'status'
   openNoteId: null,
   saveTimer: null,
@@ -623,8 +625,19 @@ function dueBadge(n) {
 let draggedNoteId = null;
 /* Reordenar só vale sem busca/tag e fora da lixeira e de arquivadas (igual ao NotaViva). */
 function canReorderList() {
+  if (state.selectMode) return false; // não arrastar enquanto seleciona em lote
   return ['home', 'inbox', 'favorites', 'notebook', 'reminders'].includes(state.view) &&
     !state.query.trim() && !state.viewTag && filteredNotes().length > 1;
+}
+/* Progresso do checklist de uma nota (igual ao NotaViva): null sem checkbox,
+ * senão {done, total} contando <input type="checkbox"> e os marcados. */
+function getChecklistProgress(html) {
+  const s = String(html || '');
+  if (!/type\s*=\s*["']?checkbox/i.test(s)) return null;
+  const inputs = (s.match(/<input[^>]*>/gi) || []).filter((t) => /type\s*=\s*["']?checkbox/i.test(t));
+  if (!inputs.length) return null;
+  const done = inputs.filter((t) => /\bchecked\b/i.test(t)).length;
+  return { done: done, total: inputs.length };
 }
 /* Move a nota arrastada para a posição da nota de destino e grava a ordem manual
  * de todas as notas (ord de 10 em 10), como o NotaViva faz com orderIndex. */
@@ -684,10 +697,62 @@ function toggleNoteFlag(n, key, label) {
   }
   toast(label + (patch[key] ? ' ativado.' : ' desativado.'));
 }
+/* Liga/desliga a seleção de uma nota no modo lote e atualiza a lista. */
+function toggleBatchSelect(id) {
+  const i = state.selectedIds.indexOf(id);
+  if (i >= 0) state.selectedIds.splice(i, 1);
+  else state.selectedIds.push(id);
+  renderList();
+}
+/* Notas selecionadas no modo lote, ignorando as da lixeira. */
+function selectedBatchNotes() {
+  return state.selectedIds
+    .map((id) => state.notes.find((x) => x.id === id))
+    .filter((n) => n && !n.trashedAt);
+}
+function saveNotePatch(patch) {
+  upsertNote(patch);
+  if (state.mode === 'cloud') saveDoc('notes', patch);
+}
+/* Depois de uma ação em lote: limpa a seleção (mantém o modo ligado) e re-renderiza. */
+function finishBatchAction(msg) {
+  state.selectedIds = [];
+  renderAll();
+  if (msg) toast(msg);
+}
+function batchFavorite() {
+  const notes = selectedBatchNotes();
+  if (!notes.length) { toast('Selecione notas fora da lixeira primeiro.'); return; }
+  notes.forEach((n) => saveNotePatch({ ...n, isFavorite: true, updatedAt: nowIso() }));
+  finishBatchAction(notes.length + (notes.length === 1 ? ' nota favoritada.' : ' notas favoritadas.'));
+}
+function batchArchive() {
+  const notes = selectedBatchNotes();
+  if (!notes.length) { toast('Selecione notas fora da lixeira primeiro.'); return; }
+  const archiving = state.view !== 'archived';
+  notes.forEach((n) => saveNotePatch({ ...n, isArchived: archiving, updatedAt: nowIso() }));
+  if (archiving && notes.some((n) => n.id === state.openNoteId)) state.openNoteId = null;
+  finishBatchAction(notes.length + (notes.length === 1 ? (archiving ? ' nota arquivada.' : ' nota desarquivada.') : (archiving ? ' notas arquivadas.' : ' notas desarquivadas.')));
+}
+function batchTrash() {
+  const notes = selectedBatchNotes();
+  if (!notes.length) { toast('Selecione notas fora da lixeira primeiro.'); return; }
+  notes.forEach((n) => saveNotePatch({ ...n, trashedAt: nowIso(), updatedAt: nowIso() }));
+  if (notes.some((n) => n.id === state.openNoteId)) state.openNoteId = null;
+  finishBatchAction(notes.length + (notes.length === 1 ? ' nota movida para a lixeira.' : ' notas movidas para a lixeira.'));
+}
+function batchCancel() {
+  state.selectMode = false;
+  state.selectedIds = [];
+  const b = $('#btn-select-mode');
+  if (b) { b.classList.remove('active'); b.textContent = '☑ Selecionar'; }
+  renderAll();
+}
 function noteListItem(n, opts) {
   const li = document.createElement('li');
   if (n.isPinned) li.className = 'pinned';
   if (state.openNoteId === n.id) li.classList.add('selected');
+  if (state.selectMode && state.selectedIds.includes(n.id)) li.classList.add('batch-selected');
   const reorder = !!(opts && opts.reorder);
   if (opts && opts.draggable) {
     li.draggable = true;
@@ -726,7 +791,11 @@ function noteListItem(n, opts) {
   const flags = (n.isLocked ? '🔒 ' : '') + (n.isArchived ? '📦 ' : '') +
     (n.reminderAt ? (new Date(n.reminderAt) < new Date() ? '🔔 vencido ' : '🔔 ') : '');
   const showQuickBtns = !n.trashedAt && !n.isArchived;
-  li.innerHTML = (reorder
+  const prog = getChecklistProgress(n.contentHtml);
+  li.innerHTML = (state.selectMode
+    ? '<input type="checkbox" class="batch-check" aria-label="Selecionar nota"' + (state.selectedIds.includes(n.id) ? ' checked' : '') + '>'
+    : '') +
+    (reorder
     ? '<span class="drag-handle" title="Arraste para mudar a ordem"><span class="grip">⋮⋮</span>' +
       '<button type="button" class="move-btn" data-move="-1" title="Mover para cima">▲</button>' +
       '<button type="button" class="move-btn" data-move="1" title="Mover para baixo">▼</button></span>'
@@ -736,13 +805,18 @@ function noteListItem(n, opts) {
     '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) +
     (n.tags && n.tags.length ? ' · #' + n.tags.map(esc).join(' #') : '') +
     (n.dueDate ? ' · ' + dueBadge(n) : '') +
-    (n.reminderAt ? ' · ⏰ ' + esc(fmtDateTime(n.reminderAt)) : '') + '</span></div>' +
+    (n.reminderAt ? ' · ⏰ ' + esc(fmtDateTime(n.reminderAt)) : '') +
+    (prog ? ' · ☑ ' + prog.done + '/' + prog.total : '') + '</span>' +
+    (prog ? '<span class="task-progress"><span class="task-progress-fill" style="width:' + Math.round(prog.done / prog.total * 100) + '%"></span></span>' : '') +
+    '</div>' +
     '<span class="note-item-flags">' + flags +
     (showQuickBtns
       ? '<button type="button" class="card-btn' + (n.isPinned ? ' active' : '') + '" data-act="pin" title="' + (n.isPinned ? 'Desafixar' : 'Fixar no topo') + '">' + (n.isPinned ? '📌' : '📍') + '</button>' +
         '<button type="button" class="card-btn' + (n.isFavorite ? ' active' : '') + '" data-act="fav" title="' + (n.isFavorite ? 'Remover dos favoritos' : 'Favoritar') + '">' + (n.isFavorite ? '⭐' : '☆') + '</button>'
       : '') +
     '</span>';
+  const chk = li.querySelector('.batch-check');
+  if (chk) chk.addEventListener('click', (e) => { e.stopPropagation(); toggleBatchSelect(n.id); });
   li.querySelectorAll('.card-btn').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleNoteFlag(n, b.dataset.act === 'pin' ? 'isPinned' : 'isFavorite', b.dataset.act === 'pin' ? 'Fixado' : 'Favorito');
@@ -751,7 +825,10 @@ function noteListItem(n, opts) {
     e.stopPropagation();
     moveNoteByOffset(n.id, parseInt(b.dataset.move, 10));
   }));
-  li.addEventListener('click', () => openNote(n.id));
+  li.addEventListener('click', () => {
+    if (state.selectMode) { toggleBatchSelect(n.id); return; }
+    openNote(n.id);
+  });
   return li;
 }
 function renderList() {
@@ -766,6 +843,14 @@ function renderList() {
   }
   $('#list-empty').classList.toggle('hidden', list.length > 0);
   $('#btn-empty-trash').classList.toggle('hidden', state.view !== 'trash' || !trashedNotes().length);
+  // Barra de ações em lote: só aparece no modo de seleção com notas marcadas.
+  const bar = $('#batch-bar');
+  if (bar) {
+    const selCount = state.selectedIds.length;
+    bar.classList.toggle('hidden', !(state.selectMode && selCount > 0));
+    $('#batch-count').textContent = selCount + ' selecionada' + (selCount === 1 ? '' : 's');
+    $('#btn-batch-archive').textContent = state.view === 'archived' ? '📦 Desarquivar' : '📦 Arquivar';
+  }
   const ul = $('#note-list'); ul.innerHTML = '';
   const reorder = canReorderList();
   list.forEach((n) => ul.appendChild(noteListItem(n, { draggable: state.view === 'kanban', reorder })));
@@ -1204,12 +1289,16 @@ function importBackupJson(data) {
 }
 
 /* ---------------- modal genérico ---------------- */
-function openModal(title, bodyEl) {
+function openModal(title, bodyEl, wide) {
   $('#modal-title').textContent = title;
   const body = $('#modal-body'); body.innerHTML = ''; body.appendChild(bodyEl);
+  $('.modal-box').classList.toggle('wide', !!wide);
   $('#modal-overlay').classList.remove('hidden');
 }
-function closeModal() { $('#modal-overlay').classList.add('hidden'); }
+function closeModal() {
+  $('#modal-overlay').classList.add('hidden');
+  $('.modal-box').classList.remove('wide');
+}
 function modalRow(label, rightEl) {
   const row = document.createElement('div'); row.className = 'modal-row';
   const span = document.createElement('span'); span.textContent = label;
@@ -1269,34 +1358,150 @@ function openNotebookModal(nb) {
   wrap.appendChild(pinBtn); wrap.appendChild(dupBtn); wrap.appendChild(saveBtn); wrap.appendChild(delBtn);
   openModal('Configurar caderno', wrap);
 }
-/* Mover a nota aberta para outro caderno (igual ao NotaViva). */
-function openMoveModal() {
-  const n = currentNote(); if (!n) return;
+/* Mover nota(s) para outro caderno (igual ao NotaViva).
+ * Sem ids: move só a nota aberta (botão do editor). Com ids: move as notas
+ * selecionadas no modo lote. Notas com senha podem ser movidas: só muda o
+ * metadado, nunca o conteúdo. */
+function openMoveModal(ids) {
+  const batch = Array.isArray(ids) && ids.length > 0;
+  const notes = batch
+    ? ids.map((id) => state.notes.find((x) => x.id === id)).filter((x) => x && !x.trashedAt)
+    : (currentNote() ? [currentNote()] : []);
+  if (!notes.length) { toast('Selecione notas fora da lixeira primeiro.'); return; }
   const wrap = document.createElement('div');
   const targets = [{ id: null, name: '📥 Caixa de entrada', icon: '' }].concat(
     state.notebooks.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
   );
   if (!targets.length) { toast('Crie um caderno primeiro.'); return; }
-  wrap.innerHTML = '<p class="muted">Escolha para onde vai a nota “' + esc(n.title || 'Sem título') + '”.</p>';
+  wrap.innerHTML = batch
+    ? '<p class="muted">Escolha para onde vão as ' + notes.length + ' notas selecionadas.</p>'
+    : '<p class="muted">Escolha para onde vai a nota “' + esc(notes[0].title || 'Sem título') + '”.</p>';
   targets.forEach((t) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn-ghost btn-block';
     b.style.textAlign = 'left';
+    const allHere = notes.every((x) => x.notebookId === t.id);
     b.textContent = (t.icon ? t.icon + ' ' : '') + t.name +
-      (t.id === n.notebookId ? '  ✓ (atual)' : '') +
+      (allHere ? '  ✓ (atual)' : '') +
       ' — ' + activeNotes().filter((x) => x.notebookId === t.id).length + ' nota(s)';
-    b.disabled = t.id === n.notebookId;
+    b.disabled = allHere;
     b.addEventListener('click', async () => {
-      await saveOpenNote();
-      const patch = { ...currentNote(), notebookId: t.id, updatedAt: nowIso() };
-      upsertNote(patch);
-      if (state.mode === 'cloud') saveDoc('notes', patch); else persist();
-      closeModal(); renderAll();
-      toast('Nota movida para ' + t.name + '.');
+      // Salva o conteúdo da nota aberta antes de mover, se ela estiver no lote.
+      if (!batch || notes.some((x) => x.id === state.openNoteId)) await saveOpenNote();
+      notes.forEach((x) => {
+        const fresh = state.notes.find((y) => y.id === x.id) || x;
+        const patch = { ...fresh, notebookId: t.id, updatedAt: nowIso() };
+        upsertNote(patch);
+        if (state.mode === 'cloud') saveDoc('notes', patch); else persist();
+      });
+      closeModal();
+      if (batch) state.selectedIds = []; // mantém o modo de seleção ligado
+      renderAll();
+      toast(batch
+        ? notes.length + (notes.length === 1 ? ' nota movida para ' : ' notas movidas para ') + t.name + '.'
+        : 'Nota movida para ' + t.name + '.');
     });
     wrap.appendChild(b);
   });
-  openModal('Mover nota', wrap);
+  openModal(batch ? 'Mover notas' : 'Mover nota', wrap);
+}
+/* ---------------- grafo de conhecimento ---------------- */
+/* Links internos dentro do HTML de uma nota: data-note-id="..." ou #nv-note:xxx. */
+function graphLinkIds(html) {
+  const ids = [];
+  const s = String(html || '');
+  let m;
+  const re1 = /data-note-id="([^"]+)"/g;
+  while ((m = re1.exec(s))) ids.push(m[1]);
+  const re2 = /#nv-note:([A-Za-z0-9_-]+)/g;
+  while ((m = re2.exec(s))) ids.push(m[1]);
+  return ids;
+}
+function openGraphModal() {
+  const all = activeNotes().slice(0, 60);
+  if (!all.length) { toast('Crie algumas notas primeiro para ver o grafo.'); return; }
+  const wrap = document.createElement('div');
+  wrap.className = 'graph-wrap';
+  wrap.innerHTML =
+    '<div class="graph-controls">' +
+      '<input id="graph-filter" type="search" placeholder="Filtrar por título ou #etiqueta…" aria-label="Filtrar grafo">' +
+      '<label><input id="graph-tags" type="checkbox" checked> Conectar por #etiqueta</label>' +
+      '<button type="button" id="graph-zoom-out" class="btn-ghost btn-small" title="Diminuir zoom">−</button>' +
+      '<button type="button" id="graph-zoom-in" class="btn-ghost btn-small" title="Aumentar zoom">+</button>' +
+    '</div>' +
+    '<p id="graph-head" class="muted graph-head"></p>' +
+    '<div class="graph-scroll"><svg id="graph-svg" viewBox="0 0 720 480" role="img" aria-label="Grafo de notas"></svg></div>' +
+    '<p class="muted graph-legend">Linha verde grossa: link dentro de uma nota apontando para outra · Linha cinza tracejada: notas com a mesma #etiqueta · Clique num nó para abrir a nota.</p>';
+  const W = 720, H = 480, CX = 360, CY = 240, R = 177;
+  let zoom = 1;
+  const nbColor = (n) => {
+    const nb = state.notebooks.find((x) => x.id === n.notebookId);
+    return (nb && nb.color) || '#00a82d';
+  };
+  function draw() {
+    const q = norm(wrap.querySelector('#graph-filter').value.trim());
+    const byTags = wrap.querySelector('#graph-tags').checked;
+    const visible = q
+      ? all.filter((n) => norm((n.title || '') + ' ' + (n.tags || []).join(' ')).includes(q))
+      : all.slice();
+    const pos = new Map();
+    visible.forEach((n, i) => {
+      const a = (i / Math.max(visible.length, 1)) * Math.PI * 2 - Math.PI / 2;
+      const r = visible.length > 20 && i % 2 === 1 ? R * 0.68 : R;
+      pos.set(n.id, { x: CX + r * Math.cos(a), y: CY + r * Math.sin(a) });
+    });
+    const linkEdges = new Map();
+    visible.forEach((n) => {
+      graphLinkIds(n.contentHtml).forEach((targetId) => {
+        if (!pos.has(targetId) || targetId === n.id) return;
+        const key = [n.id, targetId].sort().join('|');
+        linkEdges.set(key, { a: n.id, b: targetId });
+      });
+    });
+    const tagEdges = new Map();
+    if (byTags) {
+      const byTag = {};
+      visible.forEach((n) => (n.tags || []).forEach((t) => { (byTag[t] = byTag[t] || []).push(n.id); }));
+      Object.keys(byTag).forEach((t) => {
+        const ids = byTag[t];
+        for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+          const key = [ids[i], ids[j]].sort().join('|');
+          if (!linkEdges.has(key)) tagEdges.set(key, { a: ids[i], b: ids[j] });
+        }
+      });
+    }
+    const edges = Array.from(linkEdges.values()).concat(Array.from(tagEdges.values()));
+    wrap.querySelector('#graph-head').textContent = visible.length + (visible.length === 1 ? ' nota' : ' notas') + ' · ' + edges.length + (edges.length === 1 ? ' conexão' : ' conexões');
+    let svg = '<g transform="translate(' + CX + ' ' + CY + ') scale(' + zoom + ') translate(' + (-CX) + ' ' + (-CY) + ')">';
+    Array.from(tagEdges.values()).forEach((e) => {
+      const pa = pos.get(e.a), pb = pos.get(e.b);
+      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke="#9aa79e" stroke-width="1" stroke-dasharray="5 4" />';
+    });
+    Array.from(linkEdges.values()).forEach((e) => {
+      const pa = pos.get(e.a), pb = pos.get(e.b);
+      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke="#00a82d" stroke-width="3" />';
+    });
+    visible.forEach((n) => {
+      const p = pos.get(n.id);
+      svg += '<g class="graph-node" data-id="' + esc(n.id) + '">' +
+        '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="14" fill="' + esc(nbColor(n)) + '" stroke="#fff" stroke-width="2" />' +
+        '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 30).toFixed(1) + '" text-anchor="middle">' + esc((n.title || 'Sem título').slice(0, 20)) + '</text></g>';
+    });
+    svg += '</g>';
+    const svgEl = wrap.querySelector('#graph-svg');
+    svgEl.innerHTML = svg;
+    svgEl.querySelectorAll('.graph-node').forEach((g) => g.addEventListener('click', () => {
+      const id = g.getAttribute('data-id');
+      closeModal();
+      openNote(id);
+    }));
+  }
+  wrap.querySelector('#graph-filter').addEventListener('input', draw);
+  wrap.querySelector('#graph-tags').addEventListener('change', draw);
+  wrap.querySelector('#graph-zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); draw(); });
+  wrap.querySelector('#graph-zoom-in').addEventListener('click', () => { zoom = Math.min(1.8, +(zoom + 0.15).toFixed(2)); draw(); });
+  draw();
+  openModal('🕸️ Grafo de notas', wrap, true);
 }
 function openTagsModal() {
   const wrap = document.createElement('div');
@@ -1585,6 +1790,19 @@ function bindEvents() {
   });
   $('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); openPalette(); } });
   $('#sort-select').addEventListener('change', (e) => { state.sort = e.target.value; renderList(); });
+  $('#btn-select-mode').addEventListener('click', () => {
+    state.selectMode = !state.selectMode;
+    if (!state.selectMode) state.selectedIds = [];
+    const b = $('#btn-select-mode');
+    b.classList.toggle('active', state.selectMode);
+    b.textContent = state.selectMode ? '✓ Selecionando' : '☑ Selecionar';
+    renderList();
+  });
+  $('#btn-batch-fav').addEventListener('click', batchFavorite);
+  $('#btn-batch-move').addEventListener('click', () => openMoveModal(state.selectedIds.slice()));
+  $('#btn-batch-archive').addEventListener('click', batchArchive);
+  $('#btn-batch-trash').addEventListener('click', batchTrash);
+  $('#btn-batch-cancel').addEventListener('click', batchCancel);
   $$('#kanban-toggle button').forEach((b) => b.addEventListener('click', () => {
     state.kanbanGroup = b.dataset.kanbanGroup; renderKanban();
     $$('#kanban-toggle button').forEach((x) => x.classList.toggle('active', x === b));
@@ -1740,6 +1958,7 @@ function bindEvents() {
     renderAll(); toast('Lixeira esvaziada.');
   });
   $('#btn-backup').addEventListener('click', exportBackupZip);
+  $('#btn-graph').addEventListener('click', openGraphModal);
   $('#btn-import').addEventListener('click', () => $('#import-file').click());
   $('#import-file').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];

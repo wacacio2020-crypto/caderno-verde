@@ -133,6 +133,7 @@
       <div class="sidebar-section sidebar-tools">
         <button id="btn-install" class="btn-ghost btn-block hidden" type="button">📲 Instalar aplicativo</button>
         <button id="btn-backup" class="btn-ghost btn-block" type="button">💾 Backup de todas as notas</button>
+        <button id="btn-graph" class="btn-ghost btn-block" type="button">🕸️ Grafo de notas</button>
         <button id="btn-import" class="btn-ghost btn-block" type="button">📥 Importar (Evernote / backup)</button>
         <input id="import-file" type="file" accept=".enex,.xml,.json,.zip" class="hidden" aria-label="Arquivo para importar">
         <button id="btn-settings" class="btn-ghost btn-block" type="button">⚙️ Configurações</button>
@@ -152,8 +153,17 @@
             <option value="length">Maiores primeiro</option>
             <option value="manual">Ordem manual</option>
           </select>
+          <button id="btn-select-mode" class="btn-ghost btn-small" type="button" title="Selecionar várias notas de uma vez">☑ Selecionar</button>
           <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
         </div>
+      </div>
+      <div id="batch-bar" class="batch-bar hidden">
+        <span id="batch-count" role="status">0 selecionadas</span>
+        <button id="btn-batch-fav" class="btn-ghost btn-small" type="button">⭐ Favoritar</button>
+        <button id="btn-batch-move" class="btn-ghost btn-small" type="button">📂 Mover</button>
+        <button id="btn-batch-archive" class="btn-ghost btn-small" type="button">📦 Arquivar</button>
+        <button id="btn-batch-trash" class="btn-danger btn-small" type="button">🗑️ Excluir</button>
+        <button id="btn-batch-cancel" class="btn-ghost btn-small" type="button">✕ Cancelar</button>
       </div>
       <div id="kanban-toggle" class="kanban-toggle hidden" role="group" aria-label="Agrupar Kanban por">
         <span>Agrupar por:</span>

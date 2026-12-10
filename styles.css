@@ -213,6 +213,14 @@ h1, h2, h3 { line-height: 1.25; }
 .note-item-snippet { font-size: 14px; color: var(--dim); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-item-meta { font-size: 12px; color: var(--dim); display: block; margin-top: 4px; }
 .note-item-flags { font-size: 14px; flex: none; }
+.batch-check { width: 18px; height: 18px; flex: none; margin-top: 3px; accent-color: var(--accent); cursor: pointer; }
+.note-list li.batch-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.task-progress { display: block; height: 6px; background: var(--border); border-radius: 999px; margin-top: 6px; overflow: hidden; }
+.task-progress-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.batch-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.batch-bar.hidden { display: none; }
+#batch-count { font-weight: 700; font-size: 13px; margin-right: 4px; }
+#btn-select-mode.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .prio { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 7px; margin-right: 4px; }
 .prio-high { background: #fdecea; color: #c0392b; }
 .prio-medium { background: #fff7e0; color: #8a5a00; }
@@ -341,6 +349,19 @@ h1, h2, h3 { line-height: 1.25; }
   width: min(560px, 100%); background: var(--surface-2); border-radius: 14px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, .35); max-height: 80vh; display: flex; flex-direction: column;
 }
+.modal-box.wide { max-width: 880px; width: 94vw; }
+/* ---- Grafo de notas ---- */
+.graph-wrap { display: flex; flex-direction: column; gap: 10px; }
+.graph-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.graph-controls input[type="search"] { flex: 1; min-width: 140px; width: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.modal-body .graph-controls label { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; width: auto; }
+.graph-controls label input { width: auto; }
+.graph-head { margin: 0; font-size: 13px; }
+.graph-scroll { overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.graph-scroll svg { display: block; width: 100%; height: auto; }
+.graph-node { cursor: pointer; }
+.graph-node text { font-size: 11px; fill: var(--text); }
+.graph-legend { font-size: 12px; margin: 0; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 16px 0; }
 .modal-head h3 { margin: 0; }
 .modal-body { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
