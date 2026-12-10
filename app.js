@@ -36,9 +36,9 @@ function toast(msg) {
 }
 
 const CFG = (window.CADERNO_VERDE_CONFIG || {});
-const FIREBASE_CONFIG = CFG.FIREBASE_CONFIG || {};
-const ALLOWED_EMAILS = (CFG.ALLOWED_EMAILS || []).map((e) => String(e).toLowerCase());
-const FIREBASE_READY = !!CFG.CONFIGURED && typeof firebase !== 'undefined' && FIREBASE_CONFIG.apiKey;
+const FB_CONFIG = CFG.FIREBASE_CONFIG || {};
+const FB_ALLOWED_EMAILS = (CFG.ALLOWED_EMAILS || []).map((e) => String(e).toLowerCase());
+const FIREBASE_READY = !!CFG.CONFIGURED && typeof firebase !== 'undefined' && FB_CONFIG.apiKey;
 const NOTEBOOK_COLORS = ['#00a82d', '#2563eb', '#7c3aed', '#db2777', '#d97706', '#0891b2', '#dc2626', '#4d7c0f'];
 const LOCAL_KEY = 'caderno-verde-local-v1';
 const TEMPLATES = [
@@ -92,7 +92,7 @@ let db = null, auth = null;
 function initFirebase() {
   if (!FIREBASE_READY) return false;
   try {
-    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    if (!firebase.apps.length) firebase.initializeApp(FB_CONFIG);
     auth = firebase.auth();
     db = firebase.firestore();
     return true;
@@ -140,8 +140,8 @@ function subscribeCloud() {
 
 /* ---------------- auth ---------------- */
 function emailAllowed(email) {
-  if (!ALLOWED_EMAILS.length) return true;
-  return ALLOWED_EMAILS.includes(String(email || '').toLowerCase());
+  if (!FB_ALLOWED_EMAILS.length) return true;
+  return FB_ALLOWED_EMAILS.includes(String(email || '').toLowerCase());
 }
 async function signInGoogle() {
   const err = $('#login-error'); err.classList.add('hidden');
@@ -675,7 +675,13 @@ function bindEvents() {
 
 /* ---------------- boot ---------------- */
 function boot() {
-  bindEvents();
+  // Mostra a tela de login imediatamente: antes, a página ficava em branco
+  // (as duas telas nascem ocultas) enquanto aguardava o Firebase confirmar
+  // se já havia um usuário logado — e se essa confirmação demorasse ou não
+  // chegasse, o login nunca aparecia. Com o login já visível, o Firebase
+  // apenas troca para o app quando confirma um usuário logado.
+  try { bindEvents(); } catch (e) { console.error('Falha ao ligar os botões:', e); }
+  showLogin();
   if (FIREBASE_READY && initFirebase()) {
     auth.onAuthStateChanged((user) => {
       if (user) {
@@ -696,7 +702,6 @@ function boot() {
     // Sem Firebase: o login com Google não funciona; o modo local é o caminho.
     $('#btn-google').disabled = true;
     $('#btn-google').title = 'Configure o Firebase para ativar o login com Google';
-    showLogin();
   }
 }
 document.addEventListener('DOMContentLoaded', boot);
