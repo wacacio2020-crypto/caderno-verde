@@ -196,6 +196,18 @@ h1, h2, h3 { line-height: 1.25; }
 .note-list li.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .note-list li.pinned { border-left: 4px solid var(--amber); }
 .note-list li.dragging { opacity: .5; }
+.note-list li.drag-over { border-top: 2px solid var(--accent); }
+.drag-handle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: none; width: 20px; color: var(--dim); opacity: .45; cursor: grab; user-select: none; }
+.note-list li:hover .drag-handle { opacity: 1; }
+.drag-handle:active { cursor: grabbing; }
+.drag-handle .grip { font-size: 14px; line-height: 1; letter-spacing: -2px; }
+.move-btn { border: 0; background: transparent; color: var(--dim); font-size: 10px; line-height: 1; padding: 3px 4px; cursor: pointer; border-radius: 4px; }
+.move-btn:hover { background: var(--surface); color: var(--text); }
+.card-btn { border: 0; background: transparent; font-size: 15px; line-height: 1; padding: 2px; margin-left: 2px; cursor: pointer; opacity: .45; }
+.note-list li:hover .card-btn { opacity: .85; }
+.card-btn.active { opacity: 1; }
+.card-btn:hover { opacity: 1; }
+@media (hover: none) { .card-btn, .drag-handle { opacity: 1; } }
 .note-item-main { flex: 1; min-width: 0; }
 .note-item-title { font-weight: 700; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-item-snippet { font-size: 14px; color: var(--dim); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

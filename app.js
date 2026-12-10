@@ -406,6 +406,7 @@ function normalizeNote(n) {
     title: n.title || '', contentHtml: n.contentHtml || '', contentText: n.contentText || '',
     tags: Array.isArray(n.tags) ? n.tags : [],
     isFavorite: !!n.isFavorite, isPinned: !!n.isPinned,
+    ord: typeof n.ord === 'number' ? n.ord : (Date.parse(n.createdAt || '') || 0),
     isArchived: !!n.isArchived, isLocked: !!n.isLocked,
     hasChecklist: !!n.hasChecklist || String(n.contentHtml || '').includes('checkbox'),
     priority: ['high', 'medium', 'low'].includes(n.priority) ? n.priority : null,
@@ -449,6 +450,7 @@ function newNote(overrides) {
   const note = normalizeNote({
     id: uid(), notebookId: state.viewNotebookId || null,
     title: '', contentHtml: '', contentText: '', tags: [],
+    ord: (state.notes.length ? Math.min.apply(null, state.notes.map((x) => typeof x.ord === 'number' ? x.ord : 0)) : 0) - 10,
     isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
     priority: null, dueDate: null, recurrence: null, wordGoal: null,
     reminderAt: null, trashedAt: null,
@@ -495,7 +497,7 @@ function filteredNotes() {
     if (sort === 'title') return (a.title || 'Sem título').localeCompare(b.title || 'Sem título', 'pt-BR');
     if (sort === 'created') return new Date(a.createdAt) - new Date(b.createdAt);
     if (sort === 'length') return (b.contentText || '').length - (a.contentText || '').length;
-    if (sort === 'manual') return 0; // mantém a ordem atual (arrastar no Kanban define a ordem)
+    if (sort === 'manual') return (a.ord ?? 0) - (b.ord ?? 0); // ordem definida ao arrastar na lista
     return new Date(b.updatedAt) - new Date(a.updatedAt);
   });
   if (state.view === 'tasks') {
@@ -618,10 +620,75 @@ function dueBadge(n) {
   const overdue = new Date(n.dueDate) < new Date(new Date().toDateString());
   return (overdue ? ' ⏰ vencido ' : ' ⏰ ') + esc(fmtDate(n.dueDate));
 }
+let draggedNoteId = null;
+/* Reordenar só vale sem busca/tag e fora da lixeira e de arquivadas (igual ao NotaViva). */
+function canReorderList() {
+  return ['home', 'inbox', 'favorites', 'notebook', 'reminders'].includes(state.view) &&
+    !state.query.trim() && !state.viewTag && filteredNotes().length > 1;
+}
+/* Move a nota arrastada para a posição da nota de destino e grava a ordem manual
+ * de todas as notas (ord de 10 em 10), como o NotaViva faz com orderIndex. */
+function reorderNotes(draggedId, targetId) {
+  if (!draggedId || draggedId === targetId) return;
+  const list = filteredNotes();
+  const from = list.findIndex((x) => x.id === draggedId);
+  const to = list.findIndex((x) => x.id === targetId);
+  if (from === -1 || to === -1) return;
+  if (Boolean(list[from].isPinned) !== Boolean(list[to].isPinned)) {
+    toast('Notas fixadas ficam sempre no topo. Desafixe para reordenar com as outras.');
+    return;
+  }
+  const ids = list.map((x) => x.id);
+  const [moved] = ids.splice(from, 1);
+  ids.splice(to, 0, moved);
+  const subset = new Set(ids);
+  const allManual = state.notes.filter((x) => !x.trashedAt).slice().sort((a, b) => {
+    const ao = typeof a.ord === 'number' ? a.ord : Number.MAX_SAFE_INTEGER;
+    const bo = typeof b.ord === 'number' ? b.ord : Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    return new Date(b.updatedAt) - new Date(a.updatedAt);
+  });
+  const byId = new Map(allManual.map((x) => [x.id, x]));
+  let qi = 0;
+  const reordered = allManual.map((x) => subset.has(x.id) ? (byId.get(ids[qi++]) || x) : x);
+  reordered.forEach((x, idx) => {
+    const nextOrd = idx * 10;
+    if (x.ord !== nextOrd) {
+      const patch = { ...x, ord: nextOrd };
+      upsertNote(patch);
+      if (state.mode === 'cloud') saveDoc('notes', patch);
+    }
+  });
+  state.sort = 'manual';
+  const sel = $('#sort-select'); if (sel) sel.value = 'manual';
+  renderAll();
+  toast('Ordem atualizada.');
+}
+/* Subir/descer uma posição (para o celular, onde não dá para arrastar). */
+function moveNoteByOffset(id, offset) {
+  const list = filteredNotes();
+  const idx = list.findIndex((x) => x.id === id);
+  const target = list[idx + offset];
+  if (idx === -1 || !target) return;
+  reorderNotes(id, target.id);
+}
+/* Favoritar/fixar direto na nota da lista, sem abrir o editor. */
+function toggleNoteFlag(n, key, label) {
+  const patch = { ...n, [key]: !n[key], updatedAt: nowIso() };
+  upsertNote(patch);
+  if (state.mode === 'cloud') saveDoc('notes', patch);
+  renderSidebar(); renderList();
+  if (state.openNoteId === n.id) {
+    $('#btn-favorite').textContent = patch.isFavorite ? '★ Favoritado' : '☆ Favoritar';
+    $('#btn-pin').textContent = patch.isPinned ? '📌 Fixado' : '📌 Fixar';
+  }
+  toast(label + (patch[key] ? ' ativado.' : ' desativado.'));
+}
 function noteListItem(n, opts) {
   const li = document.createElement('li');
   if (n.isPinned) li.className = 'pinned';
   if (state.openNoteId === n.id) li.classList.add('selected');
+  const reorder = !!(opts && opts.reorder);
   if (opts && opts.draggable) {
     li.draggable = true;
     li.addEventListener('dragstart', (e) => {
@@ -630,16 +697,60 @@ function noteListItem(n, opts) {
     });
     li.addEventListener('dragend', () => li.classList.remove('dragging'));
   }
-  const flags = (n.isPinned ? '📌 ' : '') + (n.isFavorite ? '⭐ ' : '') +
-    (n.isLocked ? '🔒 ' : '') + (n.isArchived ? '📦 ' : '') +
+  if (reorder) {
+    li.draggable = true;
+    li.addEventListener('dragstart', (e) => {
+      draggedNoteId = n.id;
+      e.dataTransfer.setData('text/plain', n.id);
+      e.dataTransfer.effectAllowed = 'move';
+      li.classList.add('dragging');
+    });
+    li.addEventListener('dragover', (e) => {
+      if (!draggedNoteId || draggedNoteId === n.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      li.classList.add('drag-over');
+    });
+    li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
+    li.addEventListener('drop', (e) => {
+      e.preventDefault();
+      li.classList.remove('drag-over');
+      reorderNotes(draggedNoteId, n.id);
+    });
+    li.addEventListener('dragend', () => {
+      draggedNoteId = null;
+      li.classList.remove('dragging');
+      $$('.note-list li.drag-over').forEach((x) => x.classList.remove('drag-over'));
+    });
+  }
+  const flags = (n.isLocked ? '🔒 ' : '') + (n.isArchived ? '📦 ' : '') +
     (n.reminderAt ? (new Date(n.reminderAt) < new Date() ? '🔔 vencido ' : '🔔 ') : '');
-  li.innerHTML = '<div class="note-item-main"><span class="note-item-title">' + esc(n.title || 'Sem título') + '</span>' +
+  const showQuickBtns = !n.trashedAt && !n.isArchived;
+  li.innerHTML = (reorder
+    ? '<span class="drag-handle" title="Arraste para mudar a ordem"><span class="grip">⋮⋮</span>' +
+      '<button type="button" class="move-btn" data-move="-1" title="Mover para cima">▲</button>' +
+      '<button type="button" class="move-btn" data-move="1" title="Mover para baixo">▼</button></span>'
+    : '') +
+    '<div class="note-item-main"><span class="note-item-title">' + esc(n.title || 'Sem título') + '</span>' +
     '<span class="note-item-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
     '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) +
     (n.tags && n.tags.length ? ' · #' + n.tags.map(esc).join(' #') : '') +
     (n.dueDate ? ' · ' + dueBadge(n) : '') +
     (n.reminderAt ? ' · ⏰ ' + esc(fmtDateTime(n.reminderAt)) : '') + '</span></div>' +
-    '<span class="note-item-flags">' + flags + '</span>';
+    '<span class="note-item-flags">' + flags +
+    (showQuickBtns
+      ? '<button type="button" class="card-btn' + (n.isPinned ? ' active' : '') + '" data-act="pin" title="' + (n.isPinned ? 'Desafixar' : 'Fixar no topo') + '">' + (n.isPinned ? '📌' : '📍') + '</button>' +
+        '<button type="button" class="card-btn' + (n.isFavorite ? ' active' : '') + '" data-act="fav" title="' + (n.isFavorite ? 'Remover dos favoritos' : 'Favoritar') + '">' + (n.isFavorite ? '⭐' : '☆') + '</button>'
+      : '') +
+    '</span>';
+  li.querySelectorAll('.card-btn').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleNoteFlag(n, b.dataset.act === 'pin' ? 'isPinned' : 'isFavorite', b.dataset.act === 'pin' ? 'Fixado' : 'Favorito');
+  }));
+  li.querySelectorAll('.move-btn').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    moveNoteByOffset(n.id, parseInt(b.dataset.move, 10));
+  }));
   li.addEventListener('click', () => openNote(n.id));
   return li;
 }
@@ -649,11 +760,15 @@ function renderList() {
     (state.query.trim() ? ' — busca: "' + state.query.trim() + '"' : '');
   // Contador da lista atual: quantas notas estão aparecendo nesta visão/filtro.
   const listCount = $('#list-count');
-  if (listCount) listCount.textContent = list.length + ' ' + (list.length === 1 ? 'nota' : 'notas');
+  if (listCount) {
+    listCount.textContent = list.length + ' ' + (list.length === 1 ? 'nota' : 'notas');
+    listCount.title = canReorderList() ? 'Arraste as notas pela alça ⋮⋮ na lateral para mudar a ordem' : '';
+  }
   $('#list-empty').classList.toggle('hidden', list.length > 0);
   $('#btn-empty-trash').classList.toggle('hidden', state.view !== 'trash' || !trashedNotes().length);
   const ul = $('#note-list'); ul.innerHTML = '';
-  list.forEach((n) => ul.appendChild(noteListItem(n, { draggable: state.view === 'kanban' })));
+  const reorder = canReorderList();
+  list.forEach((n) => ul.appendChild(noteListItem(n, { draggable: state.view === 'kanban', reorder })));
 }
 function noteCard(n) {
   const d = document.createElement('div');
