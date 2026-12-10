@@ -1,0 +1,22 @@
+rules_version = '2';
+
+// Caderno Verde — Regras do Firestore
+// Cada usuário só lê e escreve os PRÓPRIOS dados, dentro de
+// /users/{userId}/notebooks e /users/{userId}/notes.
+// Sem login, ninguém lê nem escreve nada.
+// Publique com: firebase deploy --only firestore:rules
+// (ou copie e cole no Console do Firebase > Firestore > Regras).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Dados do usuário dono do documento.
+    match /users/{userId}/{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == userId;
+    }
+    // Todo o resto: negado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

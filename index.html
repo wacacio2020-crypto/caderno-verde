@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Caderno Verde — caderno de anotações estilo Evernote, em português. Login com Google e sincronização na nuvem.">
+  <title>Caderno Verde</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2300a82d'/%3E%3Cpath d='M10 8h9a3 3 0 0 1 3 3v13H13a3 3 0 0 1-3-3z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+</head>
+<body>
+  <!-- Tela de login -->
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-logo">📗</div>
+      <h1>Caderno Verde</h1>
+      <p class="login-sub">Suas notas, cadernos e lembretes — em qualquer navegador, sincronizados na nuvem.</p>
+      <button id="btn-google" class="btn-google" type="button">
+        <span class="google-g">G</span> Entrar com o Google
+      </button>
+      <p id="login-error" class="login-error hidden" role="alert"></p>
+      <div id="firebase-warning" class="firebase-warning hidden">
+        <strong>Firebase ainda não configurado.</strong>
+        <span>Você pode usar o Caderno Verde em modo local: as notas ficam salvas só neste navegador e não sincronizam na nuvem. Veja <code>FIREBASE_SETUP.md</code> para ativar o login e a sincronização.</span>
+      </div>
+      <button id="btn-local" class="btn-link" type="button">Continuar sem login (modo local)</button>
+      <p class="login-note">Somente o e-mail autorizado pode abrir o caderno. Veja <code>firebase-config.js</code>.</p>
+    </div>
+  </div>
+
+  <!-- App -->
+  <div id="app" class="app hidden">
+    <button id="btn-menu" class="btn-menu" type="button" aria-label="Abrir menu">☰</button>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-icon">📗</span>
+        <span class="brand-name">Caderno Verde</span>
+        <button id="btn-close-menu" class="btn-close-menu" type="button" aria-label="Fechar menu">✕</button>
+      </div>
+
+      <div class="user-chip" id="user-chip">
+        <img id="user-photo" class="user-photo hidden" alt="" referrerpolicy="no-referrer">
+        <span id="user-name" class="user-name"></span>
+        <button id="btn-logout" class="btn-logout" type="button" title="Sair">Sair</button>
+      </div>
+
+      <div class="sync-status" id="sync-status" role="status">Carregando…</div>
+
+      <div class="search-box">
+        <input id="search-input" type="search" placeholder="Buscar notas, tags…" aria-label="Buscar notas">
+      </div>
+
+      <button id="btn-new-note" class="btn-new" type="button">+ Nova nota</button>
+
+      <nav class="nav" aria-label="Navegação principal">
+        <button class="nav-item" data-view="home" type="button">🏠 Início</button>
+        <button class="nav-item" data-view="inbox" type="button">📥 Caixa de entrada</button>
+        <button class="nav-item" data-view="favorites" type="button">⭐ Favoritos</button>
+        <button class="nav-item" data-view="reminders" type="button">🔔 Lembretes</button>
+        <button class="nav-item" data-view="trash" type="button">🗑️ Lixeira</button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-heading">
+          <span>Cadernos</span>
+          <button id="btn-new-notebook" class="btn-mini" type="button" title="Novo caderno">+ Novo</button>
+        </div>
+        <ul id="notebook-list" class="notebook-list"></ul>
+        <form id="notebook-form" class="notebook-form hidden">
+          <input id="notebook-name" type="text" placeholder="Nome do caderno" maxlength="60" required>
+          <div class="color-picker" id="color-picker" role="radiogroup" aria-label="Cor do caderno"></div>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary btn-small">Criar</button>
+            <button type="button" id="btn-cancel-notebook" class="btn-ghost btn-small">Cancelar</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-heading"><span>Tags</span></div>
+        <div id="tag-list" class="tag-list"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- Início -->
+      <section id="view-home" class="view">
+        <h2 id="home-greeting">Seu caderno está pronto.</h2>
+        <p id="home-summary" class="muted"></p>
+        <div class="scratchpad">
+          <h3>✏️ Bloco de rascunho</h3>
+          <textarea id="scratchpad" rows="3" placeholder="Anote uma ideia rápida…"></textarea>
+          <button id="btn-scratch-to-note" class="btn-primary btn-small" type="button">Transformar em nota</button>
+        </div>
+        <div class="templates">
+          <h3>Nova nota a partir de modelo</h3>
+          <div class="template-grid" id="template-grid"></div>
+        </div>
+        <div id="home-reminders"></div>
+        <div id="home-favorites"></div>
+        <div id="home-recent"></div>
+      </section>
+
+      <!-- Lista de notas -->
+      <section id="view-list" class="view hidden">
+        <div class="list-header">
+          <h2 id="list-title">Notas</h2>
+          <div class="list-tools">
+            <select id="sort-select" aria-label="Ordenar notas">
+              <option value="updated">Mais recentes</option>
+              <option value="title">Por título</option>
+              <option value="created">Mais antigas</option>
+            </select>
+            <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
+          </div>
+        </div>
+        <p id="list-empty" class="muted hidden">Nenhuma nota por aqui ainda.</p>
+        <ul id="note-list" class="note-list"></ul>
+      </section>
+
+      <!-- Editor -->
+      <section id="view-editor" class="view hidden">
+        <div class="editor-top">
+          <button id="btn-back" class="btn-ghost" type="button">← Voltar</button>
+          <span id="save-status" class="save-status" role="status"></span>
+        </div>
+        <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
+        <div class="editor-meta">
+          <label>Caderno
+            <select id="note-notebook"></select>
+          </label>
+          <label>Lembrete
+            <input id="note-reminder" type="datetime-local">
+          </label>
+          <span id="reminder-badge" class="reminder-badge hidden"></span>
+        </div>
+        <div class="toolbar" role="toolbar" aria-label="Formatação">
+          <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)"><b>B</b></button>
+          <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)"><i>I</i></button>
+          <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)"><u>U</u></button>
+          <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
+          <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
+          <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores">• Lista</button>
+          <button data-cmd="insertOrderedList" type="button" title="Lista numerada">1. Lista</button>
+          <button data-cmd="checklist" type="button" title="Lista de tarefas">☑ Tarefas</button>
+          <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
+          <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
+          <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
+          <button data-cmd="removeFormat" type="button" title="Limpar formatação">✕ Limpar</button>
+        </div>
+        <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
+        <div class="editor-footer">
+          <span id="word-count" class="muted"></span>
+          <div class="tag-editor">
+            <span id="note-tags"></span>
+            <input id="tag-input" type="text" placeholder="+ tag e Enter" aria-label="Adicionar tag">
+          </div>
+        </div>
+        <div class="editor-actions">
+          <button id="btn-favorite" class="btn-ghost" type="button">☆ Favoritar</button>
+          <button id="btn-pin" class="btn-ghost" type="button">📌 Fixar</button>
+          <button id="btn-duplicate" class="btn-ghost" type="button">⧉ Duplicar</button>
+          <button id="btn-export" class="btn-ghost" type="button">⬇ Exportar Markdown</button>
+          <button id="btn-trash" class="btn-danger" type="button">🗑️ Mover para a lixeira</button>
+          <button id="btn-restore" class="btn-primary hidden" type="button">↩ Restaurar da lixeira</button>
+          <button id="btn-delete-forever" class="btn-danger hidden" type="button">Excluir para sempre</button>
+        </div>
+        <button id="btn-empty-trash" class="btn-danger hidden" type="button">Esvaziar lixeira</button>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
