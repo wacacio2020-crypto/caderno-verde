@@ -800,6 +800,7 @@ function renderEditor() {
   $('#btn-restore').classList.toggle('hidden', !trashed);
   $('#btn-delete-forever').classList.toggle('hidden', !trashed);
   $('#btn-duplicate').disabled = trashed;
+  $('#btn-move').disabled = trashed;
   $('#btn-export').disabled = trashed;
   $('#btn-export-pdf').disabled = trashed;
   renderNoteTags(n);
@@ -1152,6 +1153,35 @@ function openNotebookModal(nb) {
   });
   wrap.appendChild(pinBtn); wrap.appendChild(dupBtn); wrap.appendChild(saveBtn); wrap.appendChild(delBtn);
   openModal('Configurar caderno', wrap);
+}
+/* Mover a nota aberta para outro caderno (igual ao NotaViva). */
+function openMoveModal() {
+  const n = currentNote(); if (!n) return;
+  const wrap = document.createElement('div');
+  const targets = [{ id: null, name: '📥 Caixa de entrada', icon: '' }].concat(
+    state.notebooks.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+  );
+  if (!targets.length) { toast('Crie um caderno primeiro.'); return; }
+  wrap.innerHTML = '<p class="muted">Escolha para onde vai a nota “' + esc(n.title || 'Sem título') + '”.</p>';
+  targets.forEach((t) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn-ghost btn-block';
+    b.style.textAlign = 'left';
+    b.textContent = (t.icon ? t.icon + ' ' : '') + t.name +
+      (t.id === n.notebookId ? '  ✓ (atual)' : '') +
+      ' — ' + activeNotes().filter((x) => x.notebookId === t.id).length + ' nota(s)';
+    b.disabled = t.id === n.notebookId;
+    b.addEventListener('click', async () => {
+      await saveOpenNote();
+      const patch = { ...currentNote(), notebookId: t.id, updatedAt: nowIso() };
+      upsertNote(patch);
+      if (state.mode === 'cloud') saveDoc('notes', patch); else persist();
+      closeModal(); renderAll();
+      toast('Nota movida para ' + t.name + '.');
+    });
+    wrap.appendChild(b);
+  });
+  openModal('Mover nota', wrap);
 }
 function openTagsModal() {
   const wrap = document.createElement('div');
@@ -1580,6 +1610,7 @@ function bindEvents() {
     });
     openNote(copy.id); toast('Nota duplicada.');
   });
+  $('#btn-move').addEventListener('click', openMoveModal);
   $('#btn-export').addEventListener('click', () => { const n = currentNote(); if (n) { saveOpenNote(); exportMarkdown({ ...n, contentHtml: $('#note-editor').innerHTML }); } });
   $('#btn-export-pdf').addEventListener('click', () => { saveOpenNote(); window.print(); });
   $('#btn-trash').addEventListener('click', () => { const n = currentNote(); if (n) trashNote(n); });
