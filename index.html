@@ -4,14 +4,21 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="Caderno Verde — caderno de anotações estilo Evernote, em português. Login com Google e sincronização na nuvem.">
+  <meta name="theme-color" content="#123528">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Caderno Verde">
   <title>Caderno Verde</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2300a82d'/%3E%3Cpath d='M10 8h9a3 3 0 0 1 3 3v13H13a3 3 0 0 1-3-3z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 </head>
-<body>
+<body data-mobile-panel="list">
   <!-- Tela de login -->
   <div id="login-screen" class="login-screen hidden">
     <div class="login-card">
@@ -31,9 +38,24 @@
     </div>
   </div>
 
-  <!-- App -->
+  <!-- Tela de PIN (quando o PIN está ativo neste aparelho) -->
+  <div id="pin-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-logo">🔒</div>
+      <h1>Caderno Verde</h1>
+      <p class="login-sub">Digite o PIN para abrir o caderno neste aparelho.</p>
+      <input id="pin-input" class="pin-input" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN">
+      <p id="pin-error" class="login-error hidden" role="alert"></p>
+      <button id="btn-pin-unlock" class="btn-primary btn-block" type="button">Desbloquear</button>
+      <button id="btn-pin-forgot" class="btn-link" type="button">Esqueci o PIN (remover o PIN deste aparelho)</button>
+    </div>
+  </div>
+
+  <!-- App: 3 colunas estilo Evernote -->
   <div id="app" class="app hidden">
     <button id="btn-menu" class="btn-menu" type="button" aria-label="Abrir menu">☰</button>
+
+    <!-- Coluna 1: barra lateral -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-brand">
         <span class="brand-icon">📗</span>
@@ -48,9 +70,10 @@
       </div>
 
       <div class="sync-status" id="sync-status" role="status">Carregando…</div>
+      <div class="net-status" id="net-status" role="status">● Online</div>
 
       <div class="search-box">
-        <input id="search-input" type="search" placeholder="Buscar notas, tags…" aria-label="Buscar notas">
+        <input id="search-input" type="search" placeholder="Buscar notas, tags… (Ctrl+K)" aria-label="Buscar notas">
       </div>
 
       <button id="btn-new-note" class="btn-new" type="button">+ Nova nota</button>
@@ -58,7 +81,10 @@
       <nav class="nav" aria-label="Navegação principal">
         <button class="nav-item" data-view="home" type="button">🏠 Início</button>
         <button class="nav-item" data-view="inbox" type="button">📥 Caixa de entrada</button>
+        <button class="nav-item" data-view="tasks" type="button">✅ Tarefas</button>
+        <button class="nav-item" data-view="kanban" type="button">🗂️ Kanban</button>
         <button class="nav-item" data-view="favorites" type="button">⭐ Favoritos</button>
+        <button class="nav-item" data-view="archived" type="button">📦 Arquivadas</button>
         <button class="nav-item" data-view="reminders" type="button">🔔 Lembretes</button>
         <button class="nav-item" data-view="trash" type="button">🗑️ Lixeira</button>
       </nav>
@@ -71,6 +97,22 @@
         <ul id="notebook-list" class="notebook-list"></ul>
         <form id="notebook-form" class="notebook-form hidden">
           <input id="notebook-name" type="text" placeholder="Nome do caderno" maxlength="60" required>
+          <div class="nb-form-row">
+            <select id="notebook-icon" aria-label="Ícone do caderno">
+              <option value="📗">📗 Livro</option>
+              <option value="📘">📘 Azul</option>
+              <option value="📙">📙 Laranja</option>
+              <option value="📕">📕 Vermelho</option>
+              <option value="💼">💼 Trabalho</option>
+              <option value="🏠">🏠 Casa</option>
+              <option value="📚">📚 Estudos</option>
+              <option value="💡">💡 Ideias</option>
+              <option value="✈️">✈️ Viagem</option>
+              <option value="💰">💰 Finanças</option>
+              <option value="❤️">❤️ Pessoal</option>
+              <option value="🛒">🛒 Compras</option>
+            </select>
+          </div>
           <div class="color-picker" id="color-picker" role="radiogroup" aria-label="Cor do caderno"></div>
           <div class="form-actions">
             <button type="submit" class="btn-primary btn-small">Criar</button>
@@ -80,13 +122,50 @@
       </div>
 
       <div class="sidebar-section">
-        <div class="sidebar-heading"><span>Tags</span></div>
+        <div class="sidebar-heading">
+          <span>Tags</span>
+          <button id="btn-manage-tags" class="btn-mini" type="button" title="Gerenciar etiquetas">Gerenciar</button>
+        </div>
         <div id="tag-list" class="tag-list"></div>
+      </div>
+
+      <div class="sidebar-section sidebar-tools">
+        <button id="btn-install" class="btn-ghost btn-block hidden" type="button">📲 Instalar aplicativo</button>
+        <button id="btn-backup" class="btn-ghost btn-block" type="button">💾 Backup de todas as notas</button>
+        <button id="btn-import" class="btn-ghost btn-block" type="button">📥 Importar (Evernote / backup)</button>
+        <input id="import-file" type="file" accept=".enex,.xml,.json,.zip" class="hidden" aria-label="Arquivo para importar">
+        <button id="btn-settings" class="btn-ghost btn-block" type="button">⚙️ Configurações</button>
       </div>
     </aside>
 
-    <main class="main">
-      <!-- Início -->
+    <!-- Coluna 2: lista de notas -->
+    <section id="list-pane" class="list-pane" aria-label="Lista de notas">
+      <div class="list-header">
+        <h2 id="list-title">Notas</h2>
+        <div class="list-tools">
+          <select id="sort-select" aria-label="Ordenar notas">
+            <option value="updated">Mais recentes</option>
+            <option value="title">Por título</option>
+            <option value="created">Mais antigas</option>
+            <option value="length">Maiores primeiro</option>
+            <option value="manual">Ordem manual</option>
+          </select>
+          <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
+        </div>
+      </div>
+      <div id="kanban-toggle" class="kanban-toggle hidden" role="group" aria-label="Agrupar Kanban por">
+        <span>Agrupar por:</span>
+        <button type="button" data-kanban-group="priority" class="active">Prioridade</button>
+        <button type="button" data-kanban-group="status">Status</button>
+      </div>
+      <p id="list-empty" class="muted hidden">Nenhuma nota por aqui ainda.</p>
+      <ul id="note-list" class="note-list"></ul>
+      <button id="btn-empty-trash" class="btn-danger hidden" type="button">Esvaziar lixeira</button>
+    </section>
+
+    <!-- Coluna 3: conteúdo / editor -->
+    <main id="editor-pane" class="editor-pane">
+      <!-- Início (painel) -->
       <section id="view-home" class="view">
         <h2 id="home-greeting">Seu caderno está pronto.</h2>
         <p id="home-summary" class="muted"></p>
@@ -104,21 +183,13 @@
         <div id="home-recent"></div>
       </section>
 
-      <!-- Lista de notas -->
-      <section id="view-list" class="view hidden">
-        <div class="list-header">
-          <h2 id="list-title">Notas</h2>
-          <div class="list-tools">
-            <select id="sort-select" aria-label="Ordenar notas">
-              <option value="updated">Mais recentes</option>
-              <option value="title">Por título</option>
-              <option value="created">Mais antigas</option>
-            </select>
-            <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
-          </div>
+      <!-- Kanban -->
+      <section id="view-kanban" class="view hidden">
+        <div class="kanban-head">
+          <h2>Kanban</h2>
+          <p class="muted">Arraste as notas entre as colunas. Por prioridade, a coluna muda a prioridade; por status, a coluna muda as tags <code>kanban/todo</code>, <code>kanban/doing</code> e <code>kanban/done</code>.</p>
         </div>
-        <p id="list-empty" class="muted hidden">Nenhuma nota por aqui ainda.</p>
-        <ul id="note-list" class="note-list"></ul>
+        <div id="kanban-board" class="kanban-board"></div>
       </section>
 
       <!-- Editor -->
@@ -127,50 +198,122 @@
           <button id="btn-back" class="btn-ghost" type="button">← Voltar</button>
           <span id="save-status" class="save-status" role="status"></span>
         </div>
-        <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
-        <div class="editor-meta">
-          <label>Caderno
-            <select id="note-notebook"></select>
-          </label>
-          <label>Lembrete
-            <input id="note-reminder" type="datetime-local">
-          </label>
-          <span id="reminder-badge" class="reminder-badge hidden"></span>
+
+        <div id="note-locked" class="note-locked hidden">
+          <div class="lock-icon">🔒</div>
+          <h3>Nota protegida por senha</h3>
+          <p class="muted">Digite a senha para ver e editar esta nota.</p>
+          <input id="lock-password" type="password" placeholder="Senha da nota" autocomplete="off">
+          <p id="lock-error" class="login-error hidden" role="alert"></p>
+          <button id="btn-unlock-note" class="btn-primary" type="button">Desbloquear nota</button>
         </div>
-        <div class="toolbar" role="toolbar" aria-label="Formatação">
-          <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)"><b>B</b></button>
-          <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)"><i>I</i></button>
-          <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)"><u>U</u></button>
-          <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
-          <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
-          <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores">• Lista</button>
-          <button data-cmd="insertOrderedList" type="button" title="Lista numerada">1. Lista</button>
-          <button data-cmd="checklist" type="button" title="Lista de tarefas">☑ Tarefas</button>
-          <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
-          <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
-          <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
-          <button data-cmd="removeFormat" type="button" title="Limpar formatação">✕ Limpar</button>
-        </div>
-        <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
-        <div class="editor-footer">
-          <span id="word-count" class="muted"></span>
-          <div class="tag-editor">
-            <span id="note-tags"></span>
-            <input id="tag-input" type="text" placeholder="+ tag e Enter" aria-label="Adicionar tag">
+
+        <div id="editor-body">
+          <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
+          <div class="editor-meta">
+            <label>Caderno
+              <select id="note-notebook"></select>
+            </label>
+            <label>Prioridade
+              <select id="note-priority">
+                <option value="">Sem prioridade</option>
+                <option value="high">🔴 Alta</option>
+                <option value="medium">🟡 Média</option>
+                <option value="low">🟢 Baixa</option>
+              </select>
+            </label>
+            <label>Vencimento
+              <input id="note-due" type="date">
+            </label>
+            <label>Repetir
+              <select id="note-recurrence">
+                <option value="">Não repete</option>
+                <option value="weekly">Semanal</option>
+                <option value="monthly">Mensal</option>
+              </select>
+            </label>
+            <label>Lembrete
+              <input id="note-reminder" type="datetime-local">
+            </label>
+            <label>Meta de palavras
+              <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
+            </label>
+            <span id="reminder-badge" class="reminder-badge hidden"></span>
+          </div>
+          <div class="toolbar" role="toolbar" aria-label="Formatação">
+            <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)"><b>B</b></button>
+            <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)"><i>I</i></button>
+            <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)"><u>U</u></button>
+            <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
+            <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
+            <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores">• Lista</button>
+            <button data-cmd="insertOrderedList" type="button" title="Lista numerada">1. Lista</button>
+            <button data-cmd="checklist" type="button" title="Lista de tarefas">☑ Tarefas</button>
+            <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
+            <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
+            <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
+            <button data-cmd="math" type="button" title="Fórmula (KaTeX)">∑ Fórmula</button>
+            <button data-cmd="mermaid" type="button" title="Diagrama (Mermaid)">⬢ Diagrama</button>
+            <button id="btn-record-audio" type="button" title="Gravar áudio">🎙️ Áudio</button>
+            <button data-cmd="removeFormat" type="button" title="Limpar formatação">✕ Limpar</button>
+          </div>
+          <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
+          <div class="editor-footer">
+            <span id="word-count" class="muted"></span>
+            <span id="reading-time" class="muted"></span>
+            <div class="goal-wrap" id="goal-wrap" hidden>
+              <span id="goal-label" class="muted"></span>
+              <div class="goal-bar"><div id="goal-progress" class="goal-fill"></div></div>
+            </div>
+            <div class="tag-editor">
+              <span id="note-tags"></span>
+              <input id="tag-input" type="text" placeholder="+ tag e Enter" aria-label="Adicionar tag">
+            </div>
+          </div>
+          <div class="editor-actions">
+            <button id="btn-favorite" class="btn-ghost" type="button">☆ Favoritar</button>
+            <button id="btn-pin" class="btn-ghost" type="button">📌 Fixar</button>
+            <button id="btn-archive" class="btn-ghost" type="button">📦 Arquivar</button>
+            <button id="btn-lock" class="btn-ghost" type="button">🔒 Proteger com senha</button>
+            <button id="btn-versions" class="btn-ghost" type="button">🕘 Versões</button>
+            <button id="btn-duplicate" class="btn-ghost" type="button">⧉ Duplicar</button>
+            <button id="btn-export" class="btn-ghost" type="button">⬇ Markdown</button>
+            <button id="btn-export-pdf" class="btn-ghost" type="button">🖨️ PDF / Imprimir</button>
+            <button id="btn-trash" class="btn-danger" type="button">🗑️ Mover para a lixeira</button>
+            <button id="btn-restore" class="btn-primary hidden" type="button">↩ Restaurar da lixeira</button>
+            <button id="btn-delete-forever" class="btn-danger hidden" type="button">Excluir para sempre</button>
           </div>
         </div>
-        <div class="editor-actions">
-          <button id="btn-favorite" class="btn-ghost" type="button">☆ Favoritar</button>
-          <button id="btn-pin" class="btn-ghost" type="button">📌 Fixar</button>
-          <button id="btn-duplicate" class="btn-ghost" type="button">⧉ Duplicar</button>
-          <button id="btn-export" class="btn-ghost" type="button">⬇ Exportar Markdown</button>
-          <button id="btn-trash" class="btn-danger" type="button">🗑️ Mover para a lixeira</button>
-          <button id="btn-restore" class="btn-primary hidden" type="button">↩ Restaurar da lixeira</button>
-          <button id="btn-delete-forever" class="btn-danger hidden" type="button">Excluir para sempre</button>
-        </div>
-        <button id="btn-empty-trash" class="btn-danger hidden" type="button">Esvaziar lixeira</button>
+      </section>
+
+      <!-- Vazio: nenhuma nota selecionada -->
+      <section id="editor-empty" class="editor-empty">
+        <div class="empty-icon">📗</div>
+        <h2>Selecione uma nota</h2>
+        <p class="muted">Escolha uma nota na lista ao lado ou crie uma nova (Ctrl+N).</p>
+        <button id="btn-new-note-3" class="btn-primary" type="button">+ Nova nota</button>
       </section>
     </main>
+  </div>
+
+  <!-- Paleta de comandos (Ctrl+K) -->
+  <div id="palette-overlay" class="overlay hidden" role="dialog" aria-label="Paleta de comandos">
+    <div class="palette">
+      <input id="palette-input" type="text" placeholder="Digite um comando, caderno ou nota… (Esc fecha)" aria-label="Paleta de comandos" autocomplete="off">
+      <ul id="palette-list" class="palette-list"></ul>
+      <p class="palette-hint muted">↑ ↓ para navegar · Enter para abrir · Esc para fechar</p>
+    </div>
+  </div>
+
+  <!-- Modal genérico -->
+  <div id="modal-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="modal-title"></h3>
+        <button id="modal-close" class="btn-ghost btn-small" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>

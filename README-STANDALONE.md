@@ -7,14 +7,36 @@ para o **GitHub Pages**.
 ## O que ele faz
 
 - Login com Google (Firebase Auth) — sem login, ninguém vê as notas
-- Sincronização na nuvem com Firestore (por usuário)
-- Cadernos coloridos: criar, renomear e excluir
+- Sincronização na nuvem com Firestore (por usuário), com persistência
+  offline do Firestore e indicador online/offline
+- **Layout estilo Evernote (3 colunas):** barra lateral, lista de notas no
+  meio e conteúdo/editor à direita. No celular, um painel por vez.
+- Cadernos coloridos: criar, renomear, excluir, duplicar, fixar no topo
+  e ícone (emoji)
 - Notas com editor rico: negrito, títulos, listas, checklist marcável,
   citação, código e links
-- Favoritar, fixar, duplicar, lembrete, lixeira com restauração
+- **Blocos ricos:** fórmulas KaTeX, diagramas Mermaid e gravação de áudio
+  (as bibliotecas vêm por CDN; sem internet, o código continua visível)
+- Favoritar, fixar, arquivar, duplicar, lembrete, lixeira com restauração
+- **Tarefas e Kanban:** prioridade (alta/média/baixa), data de vencimento,
+  repetição semanal/mensal e quadro Kanban por prioridade ou por status,
+  com arrastar e soltar
 - Busca por título, texto e tag; tags; notas recentes e favoritos
+- **Gerenciar etiquetas:** renomear ou apagar uma tag em todas as notas
+- **Histórico de versões:** as 5 versões mais recentes de cada nota,
+  com restauração
+- **Notas com senha:** criptografia AES-GCM (Web Crypto) com senha;
+  sem a senha, ninguém lê o conteúdo, nem no Firestore
+- **PIN do app:** PIN opcional neste aparelho (não viaja para a nuvem)
+- Contagem de palavras, tempo de leitura e meta de palavras por nota
 - Salvamento automático
-- Exportar nota em Markdown
+- Exportar nota em Markdown ou PDF (impressão); **backup de todas as
+  notas em ZIP** (JSON + Markdown); **importar do Evernote (.enex)**
+  ou de um backup (.json/.zip)
+- **Paleta de comandos (Ctrl+K)** e atalhos: Ctrl+N nova nota,
+  Ctrl+S salvar, Esc fechar
+- **PWA instalável:** pode ser instalado no celular e no computador,
+  com ícone na tela inicial e funcionamento offline (Service Worker)
 - Modelos de nota: lista de tarefas, reunião, diário e projeto
 - **Modo local:** sem configurar o Firebase, o app funciona com
   `localStorage` (só neste navegador) e avisa que ainda não está
@@ -24,10 +46,14 @@ para o **GitHub Pages**.
 
 ```
 index.html          # Estrutura da página (título: Caderno Verde)
-styles.css          # Visual verde, claro/escuro, responsivo
+styles.css          # Visual verde, claro/escuro, responsivo, 3 colunas
 app.js              # Todo o aplicativo (JS puro, sem framework)
-firebase-config.js  # Configuração do Firebase — PLACEHOLDER, preencha a sua
+firebase-config.js  # Configuração do Firebase (projeto real)
 firestore.rules     # Regras: cada usuário só acessa os próprios dados
+manifest.webmanifest # PWA: nome, cores e ícones
+sw.js               # Service Worker: cache offline dos arquivos
+icon-192.png        # Ícone do app (192x192)
+icon-512.png        # Ícone do app (512x512)
 README.md           # Este arquivo
 FIREBASE_SETUP.md   # Passo a passo para ativar login Google + Firestore
 ```
@@ -37,6 +63,8 @@ FIREBASE_SETUP.md   # Passo a passo para ativar login Google + Firestore
 - HTML + CSS + JavaScript puro (sem build, sem framework pesado)
 - Firebase Authentication (login com Google) e Cloud Firestore
 - GitHub Pages para hospedagem (nada no Netlify, nada no Vercel)
+- CDNs opcionais: JSZip (backup em ZIP), KaTeX (fórmulas) e
+  Mermaid (diagramas) — tudo com fallback se estiver offline
 
 ## Como publicar no GitHub Pages
 
@@ -50,6 +78,19 @@ FIREBASE_SETUP.md   # Passo a passo para ativar login Google + Firestore
 > Com repositório **público**, o Pages é gratuito — mas o código fica
 > visível. As **notas** continuam privadas: só o e-mail autorizado entra,
 > pelo login do Google e pelas regras do Firestore.
+
+## Limitações conhecidas
+
+- **Backup por e-mail automático não existe num site estático** (não há
+  servidor para enviar o e-mail). O app baixa o backup em ZIP e abre o
+  e-mail com assunto e texto prontos — é só anexar o arquivo baixado.
+- **A senha de uma nota não pode ser recuperada.** Se esquecer, o
+  conteúdo fica ilegível para sempre.
+- **Áudio gravado** fica embutido na nota; gravações longas (acima de
+  ~2 MB) não são aceitas, porque o Firestore limita o tamanho do documento.
+- **KaTeX, Mermaid e JSZip precisam de internet** na primeira vez que
+  são usados (vêm por CDN). Sem internet, fórmulas e diagramas aparecem
+  como código, e o backup sai em JSON em vez de ZIP.
 
 ## Como ativar a nuvem
 

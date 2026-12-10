@@ -1,7 +1,12 @@
 /* Caderno Verde — versão independente (estática, sem build)
  * Login Google + Firestore quando o Firebase está configurado;
  * localStorage como fallback quando não está.
+ * Layout estilo Evernote (3 colunas), PWA, offline, Kanban, versões,
+ * notas com senha, importação/exportação, paleta de comandos e blocos ricos.
  * Nenhuma dependência do Muse aqui: só JS puro + Firebase via CDN.
+ * As constantes do Firebase vêm de window.CADERNO_VERDE_CONFIG
+ * (firebase-config.js) e são lidas aqui com nomes próprios (FB_CONFIG,
+ * FB_ALLOWED_EMAILS) para não colidir com as do arquivo de configuração.
  */
 'use strict';
 
@@ -25,14 +30,38 @@ function relDate(iso) {
   if (d.toDateString() === y.toDateString()) return 'ontem';
   return fmtDate(iso);
 }
-function snippet(html) {
+function plainTextOf(html) {
   const div = document.createElement('div'); div.innerHTML = html || '';
-  return (div.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  return (div.textContent || '').replace(/\s+/g, ' ').trim();
 }
+function snippet(html) {
+  if (isEncryptedHtml(html)) return '🔒 Nota protegida por senha';
+  return plainTextOf(html).slice(0, 140);
+}
+function countWords(text) { return (text || '').split(/\s+/).filter(Boolean).length; }
+function readingMinutes(words) { return Math.max(1, Math.ceil(words / 200)); }
 let toastTimer = null;
 function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+  const t = $('#toast'); if (!t) return;
+  t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
+}
+function downloadFile(name, content, type) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: type || 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const loadedScripts = {};
+function loadScript(src) {
+  if (loadedScripts[src]) return loadedScripts[src];
+  loadedScripts[src] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = () => resolve(true);
+    s.onerror = () => reject(new Error('Não foi possível carregar ' + src));
+    document.head.appendChild(s);
+  });
+  return loadedScripts[src];
 }
 
 const CFG = (window.CADERNO_VERDE_CONFIG || {});
@@ -40,7 +69,13 @@ const FB_CONFIG = CFG.FIREBASE_CONFIG || {};
 const FB_ALLOWED_EMAILS = (CFG.ALLOWED_EMAILS || []).map((e) => String(e).toLowerCase());
 const FIREBASE_READY = !!CFG.CONFIGURED && typeof firebase !== 'undefined' && FB_CONFIG.apiKey;
 const NOTEBOOK_COLORS = ['#00a82d', '#2563eb', '#7c3aed', '#db2777', '#d97706', '#0891b2', '#dc2626', '#4d7c0f'];
+const NOTEBOOK_ICONS = ['📗', '📘', '📙', '📕', '💼', '🏠', '📚', '💡', '✈️', '💰', '❤️', '🛒'];
 const LOCAL_KEY = 'caderno-verde-local-v1';
+const VERSIONS_KEY = 'caderno-verde-versions-v1';
+const PIN_KEY = 'caderno-verde-pin-v1';
+const SETTINGS_KEY = 'caderno-verde-settings-v1';
+const KANBAN_TAGS = { todo: 'kanban/todo', doing: 'kanban/doing', done: 'kanban/done' };
+const PRIORITIES = { high: { label: 'Alta', icon: '🔴' }, medium: { label: 'Média', icon: '🟡' }, low: { label: 'Baixa', icon: '🟢' } };
 const TEMPLATES = [
   { id: 'tarefas', label: 'Lista de tarefas', desc: 'Checklist com tarefas marcáveis', title: 'Lista de tarefas',
     html: '<ul class="checklist"><li><input type="checkbox"><span>Primeira tarefa</span></li><li><input type="checkbox"><span>Segunda tarefa</span></li><li><input type="checkbox"><span>Terceira tarefa</span></li></ul>' },
@@ -56,17 +91,92 @@ const TEMPLATES = [
 const state = {
   mode: FIREBASE_READY ? 'cloud' : 'local', // 'cloud' | 'local'
   user: null,               // {uid, name, email, photo} ou {name:'Modo local'}
-  notebooks: [],            // {id, name, color, createdAt, updatedAt}
-  notes: [],                // {id, notebookId, title, contentHtml, contentText, tags[], isFavorite, isPinned, reminderAt, trashedAt, createdAt, updatedAt}
-  view: 'home',             // home | inbox | favorites | reminders | trash | notebook
+  notebooks: [],            // {id, name, color, icon, isPinned, createdAt, updatedAt}
+  notes: [],                // {id, notebookId, title, contentHtml, contentText, tags[], isFavorite, isPinned, isArchived, isLocked, priority, dueDate, recurrence, wordGoal, reminderAt, trashedAt, createdAt, updatedAt}
+  view: 'home',             // home | inbox | tasks | kanban | favorites | archived | reminders | trash | notebook
   viewNotebookId: null,
   viewTag: null,
   query: '',
   sort: 'updated',
+  kanbanGroup: 'priority',  // 'priority' | 'status'
   openNoteId: null,
   saveTimer: null,
-  unsubscribers: []
+  unsubscribers: [],
+  pinUnlocked: false,
+  deferredInstallPrompt: null,
+  online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true
 };
+// Senhas de notas desbloqueadas e conteúdos descriptografados: só em memória, nunca salvos.
+const notePasswords = {};
+const decryptedCache = {};
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return { backupDays: [2, 5], backupReminder: true, lastBackupAt: null };
+}
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); } catch (e) {}
+}
+state.settings = loadSettings();
+
+/* ---------------- criptografia de notas (Web Crypto, AES-GCM) ---------------- */
+const ENC_PREFIX = 'nv-e2e-v1';
+function b64encode(bytes) {
+  let bin = '';
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+function b64decode(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function isEncryptedHtml(html) {
+  return !!html && String(html).includes('data-nv-enc="v1"');
+}
+async function deriveAesKey(password, salt) {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: 120000, hash: 'SHA-256' },
+    baseKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encryptHtml(plainHtml, password) {
+  if (!crypto || !crypto.subtle) throw new Error('Criptografia não suportada neste navegador.');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveAesKey(password, salt);
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(plainHtml || '<p></p>'));
+  return '<div data-nv-enc="v1" data-salt="' + b64encode(salt) + '" data-iv="' + b64encode(iv) + '">' +
+    b64encode(new Uint8Array(cipher)) + '</div>';
+}
+async function decryptHtml(encHtml, password) {
+  if (!crypto || !crypto.subtle) throw new Error('Criptografia não suportada neste navegador.');
+  const div = document.createElement('div'); div.innerHTML = encHtml;
+  const el = div.querySelector('[data-nv-enc="v1"]');
+  if (!el) throw new Error('Conteúdo criptografado inválido.');
+  const key = await deriveAesKey(password, b64decode(el.dataset.salt));
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64decode(el.dataset.iv) }, key, b64decode(el.textContent.trim()));
+  return new TextDecoder().decode(plain);
+}
+
+/* ---------------- PIN do app (só neste aparelho) ---------------- */
+async function hashPin(pin) {
+  const data = new TextEncoder().encode('caderno-verde-pin:' + pin);
+  if (crypto && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  let h = 0; for (let i = 0; i < data.length; i++) h = ((h << 5) - h + data[i]) | 0;
+  return 'fallback-' + String(h);
+}
+function pinHash() {
+  try { return localStorage.getItem(PIN_KEY) || ''; } catch (e) { return ''; }
+}
 
 /* ---------------- armazenamento local ---------------- */
 function loadLocal() {
@@ -74,7 +184,7 @@ function loadLocal() {
     const raw = localStorage.getItem(LOCAL_KEY);
     if (!raw) return { notebooks: [], notes: [] };
     const data = JSON.parse(raw);
-    return { notebooks: data.notebooks || [], notes: data.notes || [] };
+    return { notebooks: (data.notebooks || []).map(normalizeNotebook), notes: (data.notes || []).map(normalizeNote) };
   } catch (e) { return { notebooks: [], notes: [] }; }
 }
 function saveLocal() {
@@ -86,6 +196,23 @@ function persist() {
   if (state.mode === 'local') saveLocal();
   // No modo nuvem, cada escrita vai direto ao Firestore (saveDoc/deleteDoc).
 }
+function loadVersions() {
+  try { return JSON.parse(localStorage.getItem(VERSIONS_KEY) || '{}'); } catch (e) { return {}; }
+}
+function saveVersions(map) {
+  try { localStorage.setItem(VERSIONS_KEY, JSON.stringify(map)); } catch (e) {}
+}
+function recordVersion(note) {
+  if (!note || !note.id || note.trashedAt) return;
+  const map = loadVersions();
+  const list = Array.isArray(map[note.id]) ? map[note.id] : [];
+  const last = list[0];
+  if (last && last.contentHtml === note.contentHtml && last.title === note.title) return;
+  if (last && (Date.now() - new Date(last.savedAt).getTime()) < 5 * 60 * 1000) return; // no máximo 1 versão a cada 5 min
+  list.unshift({ id: uid(), savedAt: nowIso(), title: note.title || '', contentHtml: note.contentHtml || '', contentText: note.contentText || '' });
+  map[note.id] = list.slice(0, 5); // guarda as 5 versões mais recentes
+  saveVersions(map);
+}
 
 /* ---------------- Firebase ---------------- */
 let db = null, auth = null;
@@ -95,6 +222,13 @@ function initFirebase() {
     if (!firebase.apps.length) firebase.initializeApp(FB_CONFIG);
     auth = firebase.auth();
     db = firebase.firestore();
+    // Persistência offline: o Firestore guarda uma cópia local e sincroniza
+    // quando a internet volta. Se não der (outra aba, navegador antigo), segue online.
+    try {
+      db.enablePersistence({ synchronizeTabs: true }).catch((e) => {
+        console.warn('Persistência offline do Firestore indisponível:', e && e.code ? e.code : e);
+      });
+    } catch (e) { console.warn('Persistência offline indisponível:', e); }
     return true;
   } catch (e) {
     console.error('Falha ao iniciar o Firebase:', e);
@@ -128,14 +262,45 @@ function subscribeCloud() {
   state.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   state.unsubscribers = [
     cols.notebooks.orderBy('createdAt').onSnapshot((snap) => {
-      state.notebooks = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.notebooks = snap.docs.map((d) => normalizeNotebook({ id: d.id, ...d.data() }));
       renderAll();
     }, (e) => console.error('Erro ao ouvir cadernos:', e)),
     cols.notes.orderBy('updatedAt', 'desc').onSnapshot((snap) => {
-      state.notes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.notes = snap.docs.map((d) => normalizeNote({ id: d.id, ...d.data() }));
       renderAll();
     }, (e) => console.error('Erro ao ouvir notas:', e))
   ];
+}
+
+/* ---------------- online / offline ---------------- */
+function updateNetStatus() {
+  state.online = navigator.onLine !== false;
+  const el = $('#net-status');
+  if (!el) return;
+  el.textContent = state.online ? '● Online' : '● Offline — as notas serão sincronizadas quando a internet voltar';
+  el.classList.toggle('offline', !state.online);
+  updateSyncStatus();
+}
+function updateSyncStatus() {
+  const sync = $('#sync-status'); if (!sync) return;
+  if (state.mode === 'cloud') {
+    sync.textContent = state.online
+      ? '☁️ Nuvem: sincronizado com o Firebase'
+      : '☁️ Nuvem: offline — alterações salvas localmente e enviadas ao voltar';
+    sync.className = 'sync-status cloud';
+  } else {
+    sync.textContent = '💾 Modo local — configure o Firebase para sincronizar na nuvem';
+    sync.className = 'sync-status local';
+  }
+}
+
+/* ---------------- PWA ---------------- */
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return; // file:// não suporta SW
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service Worker não registrado:', e));
+  });
 }
 
 /* ---------------- auth ---------------- */
@@ -166,47 +331,101 @@ async function signOut() {
   state.unsubscribers = [];
   if (auth) { try { await auth.signOut(); } catch (e) {} }
   state.user = null; state.notes = []; state.notebooks = []; state.openNoteId = null;
+  state.pinUnlocked = false;
+  try { sessionStorage.removeItem('cv-pin-unlocked'); } catch (e) {}
+  Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
+  Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
   showLogin();
 }
 function enterApp(user, mode) {
   state.mode = mode;
   state.user = user;
   $('#login-screen').classList.add('hidden');
-  $('#app').classList.remove('hidden');
   $('#user-name').textContent = user.name || user.email || 'Modo local';
   const photo = $('#user-photo');
   if (user.photo) { photo.src = user.photo; photo.classList.remove('hidden'); }
   else photo.classList.add('hidden');
-  const sync = $('#sync-status');
-  if (mode === 'cloud') {
-    sync.textContent = '☁️ Nuvem: sincronizado com o Firebase';
-    sync.className = 'sync-status cloud';
-  } else {
-    sync.textContent = '💾 Modo local — configure o Firebase para sincronizar na nuvem';
-    sync.className = 'sync-status local';
-  }
+  updateSyncStatus();
   if (mode === 'local') {
     const data = loadLocal();
     state.notebooks = data.notebooks; state.notes = data.notes;
   }
   state.view = 'home'; state.viewNotebookId = null; state.viewTag = null; state.openNoteId = null;
   renderAll();
+  checkPinGate();
+  checkBackupReminder();
 }
 function showLogin() {
   $('#app').classList.add('hidden');
+  $('#pin-screen').classList.add('hidden');
   $('#login-screen').classList.remove('hidden');
   $('#firebase-warning').classList.toggle('hidden', FIREBASE_READY);
   $('#btn-local').classList.toggle('hidden', false);
 }
+/* PIN: se há PIN neste aparelho e a sessão ainda não foi desbloqueada,
+ * mostra a tela de PIN em vez do app. O PIN só protege este aparelho. */
+function checkPinGate() {
+  if (!pinHash()) { $('#app').classList.remove('hidden'); return; }
+  let unlocked = false;
+  try { unlocked = sessionStorage.getItem('cv-pin-unlocked') === '1'; } catch (e) {}
+  if (unlocked) { state.pinUnlocked = true; $('#app').classList.remove('hidden'); return; }
+  $('#app').classList.add('hidden');
+  $('#pin-screen').classList.remove('hidden');
+  const input = $('#pin-input'); input.value = ''; $('#pin-error').classList.add('hidden');
+  setTimeout(() => input.focus(), 50);
+}
+async function unlockWithPin() {
+  const input = $('#pin-input');
+  const hash = await hashPin(input.value || '');
+  if (hash === pinHash()) {
+    state.pinUnlocked = true;
+    try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
+    $('#pin-screen').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    toast('Caderno desbloqueado.');
+  } else {
+    const err = $('#pin-error');
+    err.textContent = 'PIN incorreto. Tente de novo.';
+    err.classList.remove('hidden');
+    input.value = ''; input.focus();
+  }
+}
 
 /* ---------------- dados ---------------- */
-const activeNotes = () => state.notes.filter((n) => !n.trashedAt);
+function normalizeNotebook(nb) {
+  return {
+    id: nb.id, name: nb.name || 'Sem nome', color: nb.color || NOTEBOOK_COLORS[0],
+    icon: nb.icon || '📗', isPinned: !!nb.isPinned,
+    createdAt: nb.createdAt || nowIso(), updatedAt: nb.updatedAt || nb.createdAt || nowIso()
+  };
+}
+function normalizeNote(n) {
+  // Campos novos têm valor padrão: notas antigas continuam funcionando.
+  return {
+    id: n.id, notebookId: n.notebookId || null,
+    title: n.title || '', contentHtml: n.contentHtml || '', contentText: n.contentText || '',
+    tags: Array.isArray(n.tags) ? n.tags : [],
+    isFavorite: !!n.isFavorite, isPinned: !!n.isPinned,
+    isArchived: !!n.isArchived, isLocked: !!n.isLocked,
+    hasChecklist: !!n.hasChecklist || String(n.contentHtml || '').includes('checkbox'),
+    priority: ['high', 'medium', 'low'].includes(n.priority) ? n.priority : null,
+    dueDate: n.dueDate || null,
+    recurrence: ['weekly', 'monthly'].includes(n.recurrence) ? n.recurrence : null,
+    wordGoal: typeof n.wordGoal === 'number' && n.wordGoal > 0 ? n.wordGoal : null,
+    reminderAt: n.reminderAt || null, trashedAt: n.trashedAt || null,
+    createdAt: n.createdAt || nowIso(), updatedAt: n.updatedAt || nowIso()
+  };
+}
+const visibleNotes = () => state.notes.filter((n) => !n.trashedAt);
+const activeNotes = () => visibleNotes().filter((n) => !n.isArchived);
 const trashedNotes = () => state.notes.filter((n) => n.trashedAt);
+const archivedNotes = () => visibleNotes().filter((n) => n.isArchived);
 const allTags = () => {
   const set = new Set();
-  activeNotes().forEach((n) => (n.tags || []).forEach((t) => set.add(t)));
+  visibleNotes().forEach((n) => (n.tags || []).forEach((t) => set.add(t)));
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 };
+function tagCount(tag) { return visibleNotes().filter((n) => (n.tags || []).includes(tag)).length; }
 function setSaveStatus(s) {
   const el = $('#save-status'); if (!el) return;
   if (s === 'saving') el.textContent = 'Salvando…';
@@ -216,29 +435,31 @@ function setSaveStatus(s) {
 }
 function upsertNote(patch) {
   const i = state.notes.findIndex((n) => n.id === patch.id);
-  if (i >= 0) state.notes[i] = { ...state.notes[i], ...patch };
-  else state.notes.unshift(patch);
+  if (i >= 0) state.notes[i] = normalizeNote({ ...state.notes[i], ...patch });
+  else state.notes.unshift(normalizeNote(patch));
   if (state.mode === 'local') persist();
 }
 function upsertNotebook(patch) {
   const i = state.notebooks.findIndex((n) => n.id === patch.id);
-  if (i >= 0) state.notebooks[i] = { ...state.notebooks[i], ...patch };
-  else state.notebooks.push(patch);
+  if (i >= 0) state.notebooks[i] = normalizeNotebook({ ...state.notebooks[i], ...patch });
+  else state.notebooks.push(normalizeNotebook(patch));
   if (state.mode === 'local') persist();
 }
 function newNote(overrides) {
-  const note = {
+  const note = normalizeNote({
     id: uid(), notebookId: state.viewNotebookId || null,
     title: '', contentHtml: '', contentText: '', tags: [],
-    isFavorite: false, isPinned: false, reminderAt: null, trashedAt: null,
+    isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
+    priority: null, dueDate: null, recurrence: null, wordGoal: null,
+    reminderAt: null, trashedAt: null,
     createdAt: nowIso(), updatedAt: nowIso(), ...overrides
-  };
+  });
   upsertNote(note);
   if (state.mode === 'cloud') saveDoc('notes', note);
   return note;
 }
-function newNotebook(name, color) {
-  const nb = { id: uid(), name: name.trim(), color: color || NOTEBOOK_COLORS[0], createdAt: nowIso(), updatedAt: nowIso() };
+function newNotebook(name, color, icon) {
+  const nb = normalizeNotebook({ id: uid(), name: name.trim(), color: color || NOTEBOOK_COLORS[0], icon: icon || '📗', isPinned: false, createdAt: nowIso(), updatedAt: nowIso() });
   upsertNotebook(nb);
   if (state.mode === 'cloud') saveDoc('notebooks', nb);
   return nb;
@@ -246,30 +467,56 @@ function newNotebook(name, color) {
 function matchesQuery(n) {
   const q = norm(state.query.trim());
   if (!q) return true;
-  const hay = norm(n.title + ' ' + (n.contentText || '') + ' ' + (n.tags || []).join(' '));
+  const hay = norm(n.title + ' ' + (n.isLocked ? '' : (n.contentText || '')) + ' ' + (n.tags || []).join(' '));
   return hay.includes(q);
 }
+function kanbanStatus(n) {
+  if ((n.tags || []).includes(KANBAN_TAGS.done)) return 'done';
+  if ((n.tags || []).includes(KANBAN_TAGS.doing)) return 'doing';
+  if ((n.tags || []).includes(KANBAN_TAGS.todo)) return 'todo';
+  return null;
+}
+const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
 function filteredNotes() {
-  let list = activeNotes().filter(matchesQuery);
-  if (state.view === 'inbox') list = list.filter((n) => !n.notebookId);
-  if (state.view === 'favorites') list = list.filter((n) => n.isFavorite);
-  if (state.view === 'reminders') list = list.filter((n) => n.reminderAt);
-  if (state.view === 'notebook') list = list.filter((n) => n.notebookId === state.viewNotebookId);
-  if (state.viewTag) list = list.filter((n) => (n.tags || []).includes(state.viewTag));
+  let list;
   if (state.view === 'trash') list = trashedNotes().filter(matchesQuery);
+  else if (state.view === 'archived') list = archivedNotes().filter(matchesQuery);
+  else {
+    list = activeNotes().filter(matchesQuery);
+    if (state.view === 'inbox') list = list.filter((n) => !n.notebookId);
+    if (state.view === 'favorites') list = list.filter((n) => n.isFavorite);
+    if (state.view === 'reminders') list = list.filter((n) => n.reminderAt);
+    if (state.view === 'tasks') list = list.filter((n) => n.hasChecklist || n.dueDate || n.priority);
+    if (state.view === 'notebook') list = list.filter((n) => n.notebookId === state.viewNotebookId);
+    if (state.viewTag) list = list.filter((n) => (n.tags || []).includes(state.viewTag));
+  }
   const sort = state.sort;
   list.sort((a, b) => {
     if (sort === 'title') return (a.title || 'Sem título').localeCompare(b.title || 'Sem título', 'pt-BR');
     if (sort === 'created') return new Date(a.createdAt) - new Date(b.createdAt);
+    if (sort === 'length') return (b.contentText || '').length - (a.contentText || '').length;
+    if (sort === 'manual') return 0; // mantém a ordem atual (arrastar no Kanban define a ordem)
     return new Date(b.updatedAt) - new Date(a.updatedAt);
   });
+  if (state.view === 'tasks') {
+    list.sort((a, b) => {
+      const da = a.dueDate ? new Date(a.dueDate) : null, dbb = b.dueDate ? new Date(b.dueDate) : null;
+      if (da && dbb) return da - dbb;
+      if (da) return -1;
+      if (dbb) return 1;
+      return (PRIO_ORDER[a.priority] ?? 9) - (PRIO_ORDER[b.priority] ?? 9);
+    });
+  }
   list.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
   return list;
 }
 function viewTitle() {
   if (state.view === 'home') return 'Início';
   if (state.view === 'inbox') return 'Caixa de entrada';
+  if (state.view === 'tasks') return 'Tarefas';
+  if (state.view === 'kanban') return 'Kanban';
   if (state.view === 'favorites') return 'Favoritos';
+  if (state.view === 'archived') return 'Arquivadas';
   if (state.view === 'reminders') return 'Lembretes';
   if (state.view === 'trash') return 'Lixeira';
   if (state.view === 'notebook') {
@@ -278,54 +525,60 @@ function viewTitle() {
   }
   return 'Notas';
 }
+function checkBackupReminder() {
+  if (!state.settings.backupReminder) return;
+  const today = new Date();
+  const day = today.getDay();
+  if (!state.settings.backupDays.includes(day)) return;
+  const last = state.settings.lastBackupAt ? new Date(state.settings.lastBackupAt) : null;
+  if (last && last.toDateString() === today.toDateString()) return;
+  toast('📅 Hoje é dia de backup: use “Backup de todas as notas” na barra lateral.');
+}
 
 /* ---------------- renderização ---------------- */
 function renderAll() {
   renderSidebar();
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
-  $('#view-home').classList.toggle('hidden', state.view !== 'home' || state.openNoteId);
-  $('#view-list').classList.toggle('hidden', state.view === 'home' || !!state.openNoteId);
-  $('#view-editor').classList.toggle('hidden', !state.openNoteId);
-  if (state.openNoteId) renderEditor();
-  else if (state.view === 'home') renderHome();
-  else renderList();
+  $$('.nav-item').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === state.view);
+    const count = b.dataset.view === 'trash' ? trashedNotes().length
+      : b.dataset.view === 'tasks' ? activeNotes().filter((n) => n.hasChecklist || n.dueDate || n.priority).length
+      : b.dataset.view === 'reminders' ? activeNotes().filter((n) => n.reminderAt).length
+      : b.dataset.view === 'archived' ? archivedNotes().length : 0;
+    let c = b.querySelector('.count');
+    if (count > 0) { if (!c) { c = document.createElement('span'); c.className = 'count'; b.appendChild(c); } c.textContent = count; }
+    else if (c) c.remove();
+  });
+  const isKanban = state.view === 'kanban';
+  const isHome = state.view === 'home' && !state.openNoteId;
+  $('#view-home').classList.toggle('hidden', !isHome);
+  $('#view-kanban').classList.toggle('hidden', !isKanban);
+  $('#view-editor').classList.toggle('hidden', !(state.openNoteId && !isKanban));
+  $('#editor-empty').classList.toggle('hidden', !!(state.openNoteId || isHome || isKanban));
+  $('#kanban-toggle').classList.toggle('hidden', !isKanban);
+  if (state.openNoteId && !isKanban) renderEditor();
+  else if (isHome) renderHome();
+  else if (isKanban) renderKanban();
+  renderList();
+  // Celular: um painel por vez.
+  document.body.dataset.mobilePanel = state.openNoteId ? 'editor' : 'list';
   $('#sidebar').classList.remove('open');
 }
 function renderSidebar() {
   const ul = $('#notebook-list'); ul.innerHTML = '';
-  state.notebooks.forEach((nb) => {
+  const sorted = state.notebooks.slice().sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || a.name.localeCompare(b.name, 'pt-BR'));
+  sorted.forEach((nb) => {
     const count = activeNotes().filter((n) => n.notebookId === nb.id).length;
     const li = document.createElement('li');
-    li.innerHTML = '<button type="button" data-nb="' + nb.id + '">' +
+    li.innerHTML = '<button type="button" data-nb="' + nb.id + '"' + (state.viewNotebookId === nb.id && state.view === 'notebook' ? ' class="active"' : '') + '>' +
+      '<span class="nb-icon">' + esc(nb.icon || '📗') + '</span>' +
       '<span class="dot" style="background:' + esc(nb.color) + '"></span>' +
-      '<span>' + esc(nb.name) + '</span><span class="count">' + count + '</span></button>' +
-      '<span class="nb-actions"><button type="button" data-rename="' + nb.id + '" title="Renomear">✏️</button>' +
-      '<button type="button" data-del-nb="' + nb.id + '" title="Excluir caderno">🗑️</button></span>';
+      '<span class="nb-name">' + esc(nb.name) + '</span>' + (nb.isPinned ? '<span title="Fixado">📌</span>' : '') +
+      '<span class="count">' + count + '</span></button>' +
+      '<span class="nb-actions"><button type="button" data-config="' + nb.id + '" title="Configurar caderno">⚙️</button></span>';
     li.querySelector('[data-nb]').addEventListener('click', () => {
       state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll();
     });
-    li.querySelector('[data-rename]').addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const name = prompt('Novo nome do caderno:', nb.name);
-      if (name && name.trim()) {
-        const patch = { ...nb, name: name.trim(), updatedAt: nowIso() };
-        upsertNotebook(patch);
-        if (state.mode === 'cloud') saveDoc('notebooks', patch);
-        renderAll(); toast('Caderno renomeado.');
-      }
-    });
-    li.querySelector('[data-del-nb]').addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (!confirm('Excluir o caderno "' + nb.name + '"? As notas dele vão para a Caixa de entrada.')) return;
-      state.notes.filter((n) => n.notebookId === nb.id).forEach((n) => {
-        const p = { ...n, notebookId: null, updatedAt: nowIso() };
-        upsertNote(p); if (state.mode === 'cloud') saveDoc('notes', p);
-      });
-      state.notebooks = state.notebooks.filter((x) => x.id !== nb.id);
-      if (state.mode === 'cloud') deleteDoc('notebooks', nb.id); else persist();
-      if (state.viewNotebookId === nb.id) { state.view = 'home'; state.viewNotebookId = null; }
-      renderAll(); toast('Caderno excluído.');
-    });
+    li.querySelector('[data-config]').addEventListener('click', (ev) => { ev.stopPropagation(); openNotebookModal(nb); });
     ul.appendChild(li);
   });
   const tags = $('#tag-list'); tags.innerHTML = '';
@@ -335,15 +588,59 @@ function renderSidebar() {
     b.textContent = '#' + t;
     b.addEventListener('click', () => {
       state.viewTag = state.viewTag === t ? null : t;
-      state.view = state.viewTag ? 'inbox' : state.view;
+      if (state.viewTag) state.view = 'inbox';
       state.openNoteId = null; renderAll();
     });
     tags.appendChild(b);
   });
-  $('#home-summary').textContent = activeNotes().length
+  const sum = $('#home-summary');
+  if (sum) sum.textContent = activeNotes().length
     ? 'Você tem ' + activeNotes().length + ' ' + (activeNotes().length === 1 ? 'nota' : 'notas') +
       ' em ' + state.notebooks.length + ' ' + (state.notebooks.length === 1 ? 'caderno' : 'cadernos') + '.'
     : 'Seu caderno está pronto. Crie a primeira nota ou comece por um modelo.';
+}
+function prioBadge(n) {
+  if (!n.priority || !PRIORITIES[n.priority]) return '';
+  return '<span class="prio prio-' + n.priority + '">' + PRIORITIES[n.priority].icon + ' ' + PRIORITIES[n.priority].label + '</span>';
+}
+function dueBadge(n) {
+  if (!n.dueDate) return '';
+  const overdue = new Date(n.dueDate) < new Date(new Date().toDateString());
+  return (overdue ? ' ⏰ vencido ' : ' ⏰ ') + esc(fmtDate(n.dueDate));
+}
+function noteListItem(n, opts) {
+  const li = document.createElement('li');
+  if (n.isPinned) li.className = 'pinned';
+  if (state.openNoteId === n.id) li.classList.add('selected');
+  if (opts && opts.draggable) {
+    li.draggable = true;
+    li.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/plain', n.id);
+      li.classList.add('dragging');
+    });
+    li.addEventListener('dragend', () => li.classList.remove('dragging'));
+  }
+  const flags = (n.isPinned ? '📌 ' : '') + (n.isFavorite ? '⭐ ' : '') +
+    (n.isLocked ? '🔒 ' : '') + (n.isArchived ? '📦 ' : '') +
+    (n.reminderAt ? (new Date(n.reminderAt) < new Date() ? '🔔 vencido ' : '🔔 ') : '');
+  li.innerHTML = '<div class="note-item-main"><span class="note-item-title">' + esc(n.title || 'Sem título') + '</span>' +
+    '<span class="note-item-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
+    '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) +
+    (n.tags && n.tags.length ? ' · #' + n.tags.map(esc).join(' #') : '') +
+    (n.dueDate ? ' · ' + dueBadge(n) : '') +
+    (n.reminderAt ? ' · ⏰ ' + esc(fmtDateTime(n.reminderAt)) : '') + '</span></div>' +
+    '<span class="note-item-flags">' + flags + '</span>';
+  li.addEventListener('click', () => openNote(n.id));
+  return li;
+}
+function renderList() {
+  const list = filteredNotes();
+  $('#list-title').textContent = viewTitle() + (state.viewTag ? ' — #' + state.viewTag : '') +
+    (state.query.trim() ? ' — busca: "' + state.query.trim() + '"' : '');
+  $('#list-empty').classList.toggle('hidden', list.length > 0);
+  $('#btn-empty-trash').classList.toggle('hidden', state.view !== 'trash' || !trashedNotes().length);
+  const ul = $('#note-list'); ul.innerHTML = '';
+  list.forEach((n) => ul.appendChild(noteListItem(n, { draggable: state.view === 'kanban' })));
 }
 function noteCard(n) {
   const d = document.createElement('div');
@@ -365,7 +662,7 @@ function renderHome() {
     b.type = 'button'; b.className = 'template-card';
     b.innerHTML = '<strong>' + esc(t.label) + '</strong><span>' + esc(t.desc) + '</span>';
     b.addEventListener('click', () => {
-      const note = newNote({ title: t.title, contentHtml: t.html, contentText: snippet(t.html) });
+      const note = newNote({ title: t.title, contentHtml: t.html, contentText: plainTextOf(t.html) });
       openNote(note.id); toast('Nota criada a partir do modelo.');
     });
     grid.appendChild(b);
@@ -381,27 +678,59 @@ function renderHome() {
     (recent.length ? '<div class="note-cards"></div>' : '<p class="muted">Nenhuma nota ainda.</p></div>');
   if (recent.length) recent.forEach((n) => rec.querySelector('.note-cards').appendChild(noteCard(n)));
 }
-function renderList() {
-  const list = filteredNotes();
-  $('#list-title').textContent = viewTitle() + (state.viewTag ? ' — #' + state.viewTag : '') +
-    (state.query.trim() ? ' — busca: "' + state.query.trim() + '"' : '');
-  $('#list-empty').classList.toggle('hidden', list.length > 0);
-  $('#btn-empty-trash').classList.toggle('hidden', state.view !== 'trash' || !trashedNotes().length);
-  const ul = $('#note-list'); ul.innerHTML = '';
-  list.forEach((n) => {
-    const li = document.createElement('li');
-    if (n.isPinned) li.className = 'pinned';
-    const flags = (n.isPinned ? '📌 ' : '') + (n.isFavorite ? '⭐ ' : '') +
-      (n.reminderAt ? (new Date(n.reminderAt) < new Date() ? '🔔 vencido ' : '🔔 ') : '');
-    li.innerHTML = '<div class="note-item-main"><span class="note-item-title">' + esc(n.title || 'Sem título') + '</span>' +
-      '<span class="note-item-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
-      '<span class="note-item-meta">' + esc(relDate(n.updatedAt)) +
-      (n.tags && n.tags.length ? ' · #' + n.tags.map(esc).join(' #') : '') +
-      (n.reminderAt ? ' · ⏰ ' + esc(fmtDateTime(n.reminderAt)) : '') + '</span></div>' +
-      '<span class="note-item-flags">' + flags + '</span>';
-    li.addEventListener('click', () => openNote(n.id));
-    ul.appendChild(li);
+function renderKanban() {
+  const board = $('#kanban-board'); board.innerHTML = '';
+  const notes = activeNotes().filter(matchesQuery);
+  $$('#kanban-toggle button').forEach((b) => b.classList.toggle('active', b.dataset.kanbanGroup === state.kanbanGroup));
+  const groups = state.kanbanGroup === 'priority'
+    ? [{ key: 'high', label: '🔴 Alta', test: (n) => n.priority === 'high' },
+       { key: 'medium', label: '🟡 Média', test: (n) => n.priority === 'medium' },
+       { key: 'low', label: '🟢 Baixa', test: (n) => n.priority === 'low' },
+       { key: 'none', label: 'Sem prioridade', test: (n) => !n.priority }]
+    : [{ key: 'todo', label: '📝 A fazer', test: (n) => kanbanStatus(n) === 'todo' },
+       { key: 'doing', label: '🔨 Fazendo', test: (n) => kanbanStatus(n) === 'doing' },
+       { key: 'done', label: '✅ Feito', test: (n) => kanbanStatus(n) === 'done' },
+       { key: 'none', label: 'Sem status', test: (n) => !kanbanStatus(n) }];
+  groups.forEach((g) => {
+    const col = document.createElement('div');
+    col.className = 'kanban-col';
+    col.dataset.group = g.key;
+    const items = notes.filter(g.test);
+    col.innerHTML = '<h3>' + esc(g.label) + '</h3><div class="kanban-count">' + items.length + ' ' + (items.length === 1 ? 'nota' : 'notas') + '</div>';
+    items.forEach((n) => {
+      const card = document.createElement('div');
+      card.className = 'kanban-card'; card.draggable = true;
+      card.innerHTML = '<span class="kanban-title">' + esc(n.title || 'Sem título') + '</span>' +
+        '<span class="kanban-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
+        '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) + '</span>';
+      card.addEventListener('click', () => openNote(n.id));
+      card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', n.id); });
+      col.appendChild(card);
+    });
+    col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('drag-over'); });
+    col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+    col.addEventListener('drop', (e) => {
+      e.preventDefault(); col.classList.remove('drag-over');
+      const id = e.dataTransfer.getData('text/plain');
+      const n = state.notes.find((x) => x.id === id);
+      if (!n) return;
+      applyKanbanDrop(n, g.key);
+    });
+    board.appendChild(col);
   });
+}
+function applyKanbanDrop(n, groupKey) {
+  let patch = { ...n, updatedAt: nowIso() };
+  if (state.kanbanGroup === 'priority') {
+    patch.priority = groupKey === 'none' ? null : groupKey;
+  } else {
+    const tags = (n.tags || []).filter((t) => !Object.values(KANBAN_TAGS).includes(t));
+    if (groupKey !== 'none') tags.push(KANBAN_TAGS[groupKey]);
+    patch.tags = tags;
+  }
+  upsertNote(patch);
+  if (state.mode === 'cloud') saveDoc('notes', patch);
+  renderAll(); toast('Nota movida no Kanban.');
 }
 
 /* ---------------- editor ---------------- */
@@ -409,20 +738,32 @@ function currentNote() { return state.notes.find((n) => n.id === state.openNoteI
 function openNote(id) {
   state.openNoteId = id;
   renderAll();
-  const ed = $('#note-editor');
-  if (ed) { ed.focus(); placeCaretAtEnd(ed); }
+  if (window.innerWidth > 900) {
+    const ed = $('#note-editor');
+    if (ed && !$('#editor-body').classList.contains('hidden')) { ed.focus(); placeCaretAtEnd(ed); }
+  }
 }
 function placeCaretAtEnd(el) {
-  const range = document.createRange(); range.selectNodeContents(el); range.collapse(false);
-  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  try {
+    const range = document.createRange(); range.selectNodeContents(el); range.collapse(false);
+    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  } catch (e) {}
 }
 function renderEditor() {
   const n = currentNote(); if (!n) return;
+  const locked = n.isLocked && !decryptedCache[n.id];
+  $('#note-locked').classList.toggle('hidden', !locked);
+  $('#editor-body').classList.toggle('hidden', locked);
+  if (locked) { $('#lock-password').value = ''; $('#lock-error').classList.add('hidden'); return; }
   $('#note-title').value = n.title || '';
   const sel = $('#note-notebook');
   sel.innerHTML = '<option value="">Caixa de entrada</option>' +
     state.notebooks.map((nb) => '<option value="' + nb.id + '"' +
       (n.notebookId === nb.id ? ' selected' : '') + '>' + esc(nb.name) + '</option>').join('');
+  $('#note-priority').value = n.priority || '';
+  $('#note-due').value = n.dueDate || '';
+  $('#note-recurrence').value = n.recurrence || '';
+  $('#note-goal').value = n.wordGoal || '';
   const rem = $('#note-reminder');
   rem.value = n.reminderAt ? new Date(n.reminderAt).toISOString().slice(0, 16) : '';
   const badge = $('#reminder-badge');
@@ -433,18 +774,37 @@ function renderEditor() {
     badge.textContent = (overdue ? 'Lembrete vencido: ' : 'Lembrete: ') + fmtDateTime(n.reminderAt);
   } else badge.classList.add('hidden');
   const ed = $('#note-editor');
-  if (ed.innerHTML !== (n.contentHtml || '')) ed.innerHTML = n.contentHtml || '';
-  $('#word-count').textContent = (n.contentText || '').split(/\s+/).filter(Boolean).length + ' palavras';
+  const html = decryptedCache[n.id] !== undefined ? decryptedCache[n.id] : (n.contentHtml || '');
+  if (ed.innerHTML !== html) ed.innerHTML = html;
+  renderRichBlocks(ed);
+  updateWordStats();
   $('#btn-favorite').textContent = n.isFavorite ? '★ Favoritado' : '☆ Favoritar';
   $('#btn-pin').textContent = n.isPinned ? '📌 Fixado' : '📌 Fixar';
+  $('#btn-archive').textContent = n.isArchived ? '📦 Arquivada — Desarquivar' : '📦 Arquivar';
+  $('#btn-lock').textContent = n.isLocked ? '🔓 Remover senha' : '🔒 Proteger com senha';
   const trashed = !!n.trashedAt;
   $('#btn-trash').classList.toggle('hidden', trashed);
   $('#btn-restore').classList.toggle('hidden', !trashed);
   $('#btn-delete-forever').classList.toggle('hidden', !trashed);
   $('#btn-duplicate').disabled = trashed;
   $('#btn-export').disabled = trashed;
+  $('#btn-export-pdf').disabled = trashed;
   renderNoteTags(n);
   setSaveStatus('idle');
+}
+function updateWordStats() {
+  const ed = $('#note-editor');
+  const words = countWords(ed ? ed.textContent : '');
+  $('#word-count').textContent = words + (words === 1 ? ' palavra' : ' palavras');
+  $('#reading-time').textContent = '· ~' + readingMinutes(words) + ' min de leitura';
+  const n = currentNote();
+  const wrap = $('#goal-wrap');
+  if (n && n.wordGoal) {
+    wrap.hidden = false;
+    const pct = Math.min(100, Math.round((words / n.wordGoal) * 100));
+    $('#goal-label').textContent = 'Meta: ' + words + ' / ' + n.wordGoal + ' palavras (' + pct + '%)';
+    $('#goal-progress').style.width = pct + '%';
+  } else wrap.hidden = true;
 }
 function renderNoteTags(n) {
   const wrap = $('#note-tags'); wrap.innerHTML = '';
@@ -460,30 +820,77 @@ function renderNoteTags(n) {
     wrap.appendChild(chip);
   });
 }
+/* Blocos ricos: fórmulas KaTeX, diagramas Mermaid e áudio.
+ * As bibliotecas vêm por CDN e só carregam quando há uma nota com o bloco;
+ * sem internet, o código original continua visível (fallback gracioso). */
+function renderRichBlocks(root) {
+  if (!root) return;
+  root.querySelectorAll('.math-block[data-katex]').forEach((el) => {
+    if (el.dataset.rendered) return;
+    const tex = el.dataset.katex || el.textContent.replace(/\$/g, '');
+    loadScript('https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js').then(() => {
+      try { window.katex.render(tex, el, { throwOnError: false }); el.dataset.rendered = '1'; }
+      catch (e) { el.textContent = '$$' + tex + '$$'; }
+    }).catch(() => { el.textContent = '$$' + tex + '$$'; });
+  });
+  const mermaidBlocks = root.querySelectorAll('pre.mermaid');
+  if (mermaidBlocks.length) {
+    loadScript('https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js').then(() => {
+      try {
+        window.mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
+        mermaidBlocks.forEach((el) => {
+          if (el.dataset.rendered) return;
+          window.mermaid.run({ nodes: [el] }).then(() => { el.dataset.rendered = '1'; }).catch(() => {});
+        });
+      } catch (e) {}
+    }).catch(() => {});
+  }
+}
 function scheduleSave() {
   setSaveStatus('saving');
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(saveOpenNote, 600);
 }
-function saveOpenNote() {
+async function saveOpenNote() {
   const n = currentNote(); if (!n) return;
+  // Nota com senha ainda bloqueada: não há o que salvar (o editor está oculto).
+  if (n.isLocked && decryptedCache[n.id] === undefined) return;
   const ed = $('#note-editor');
-  const text = (ed.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = plainTextOf(ed.innerHTML);
+  let contentHtml = ed.innerHTML;
+  let contentText = text;
+  // Nota com senha: salva sempre criptografada, com a senha da sessão.
+  if (n.isLocked) {
+    const pw = notePasswords[n.id];
+    if (!pw) { setSaveStatus('error'); toast('Digite a senha da nota para salvar.'); return; }
+    try { contentHtml = await encryptHtml(contentHtml, pw); }
+    catch (e) { setSaveStatus('error'); toast('Não foi possível criptografar a nota.'); return; }
+    contentText = '🔒 Nota protegida por senha';
+    decryptedCache[n.id] = ed.innerHTML;
+  }
+  if (contentHtml.length > 900000 && state.mode === 'cloud') {
+    toast('Atenção: esta nota é muito grande (áudio embutido, por exemplo) e pode não caber no Firestore.');
+  }
   const patch = {
     ...n, title: $('#note-title').value.trim(),
-    contentHtml: ed.innerHTML, contentText: text,
+    contentHtml: contentHtml, contentText: contentText,
     notebookId: $('#note-notebook').value || null,
+    priority: $('#note-priority').value || null,
+    dueDate: $('#note-due').value || null,
+    recurrence: $('#note-recurrence').value || null,
+    wordGoal: $('#note-goal').value ? parseInt($('#note-goal').value, 10) : null,
     reminderAt: $('#note-reminder').value ? new Date($('#note-reminder').value).toISOString() : null,
+    hasChecklist: ed.innerHTML.includes('type="checkbox"') || ed.innerHTML.includes("type='checkbox'"),
     updatedAt: nowIso()
   };
+  recordVersion(n); // guarda a versão anterior antes de sobrescrever
   upsertNote(patch);
   if (state.mode === 'cloud') saveDoc('notes', patch); else setSaveStatus('saved');
-  $('#word-count').textContent = text.split(/\s+/).filter(Boolean).length + ' palavras';
+  updateWordStats();
 }
 function htmlToMarkdown(html) {
   const div = document.createElement('div'); div.innerHTML = html || '';
   const lines = [];
-  div.querySelectorAll('h1,h2,h3,p,ul,ol,li,blockquote,pre').forEach(() => {});
   const walk = (node) => {
     if (node.nodeType === 3) { lines.push(node.textContent); return; }
     if (node.nodeType !== 1) return;
@@ -502,6 +909,7 @@ function htmlToMarkdown(html) {
     else if (tag === 'b' || tag === 'strong') lines.push('**' + node.textContent + '**');
     else if (tag === 'i' || tag === 'em') lines.push('*' + node.textContent + '*');
     else if (tag === 'a') lines.push('[' + node.textContent + '](' + (node.getAttribute('href') || '') + ')');
+    else if (tag === 'audio') lines.push('\n[áudio gravado]\n');
     else if (tag === 'p' || tag === 'div') { Array.from(node.childNodes).forEach(walk); lines.push('\n'); }
     else Array.from(node.childNodes).forEach(walk);
   };
@@ -511,11 +919,7 @@ function htmlToMarkdown(html) {
 function exportMarkdown(n) {
   const md = '# ' + (n.title || 'Sem título') + '\n\n' + htmlToMarkdown(n.contentHtml) +
     (n.tags && n.tags.length ? '\n\nTags: ' + n.tags.map((t) => '#' + t).join(' ') + '\n' : '');
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = (n.title || 'nota').replace(/[\\/:*?"<>|]/g, '-').slice(0, 60) + '.md';
-  a.click(); URL.revokeObjectURL(a.href);
+  downloadFile((n.title || 'nota').replace(/[\\/:*?"<>|]/g, '-').slice(0, 60) + '.md', md, 'text/markdown;charset=utf-8');
   toast('Nota exportada em Markdown.');
 }
 
@@ -542,27 +946,495 @@ function deleteForever(n) {
   if (state.mode === 'cloud') deleteDoc('notes', n.id); else persist();
   state.openNoteId = null; renderAll(); toast('Nota excluída para sempre.');
 }
+function archiveNote(n) {
+  const patch = { ...n, isArchived: !n.isArchived, updatedAt: nowIso() };
+  upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+  if (patch.isArchived) state.openNoteId = null;
+  renderAll(); toast(patch.isArchived ? 'Nota arquivada.' : 'Nota desarquivada.');
+}
+
+/* ---------------- exportar / importar / backup ---------------- */
+function backupData() {
+  return {
+    app: 'Caderno Verde', version: 2, exportedAt: nowIso(),
+    notebooks: state.notebooks, notes: state.notes
+  };
+}
+async function exportBackupZip() {
+  const data = backupData();
+  const stamp = new Date().toISOString().slice(0, 10);
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+    const zip = new window.JSZip();
+    zip.file('backup.json', JSON.stringify(data, null, 2));
+    const mdFolder = zip.folder('notas-markdown');
+    state.notes.filter((n) => !n.trashedAt).forEach((n) => {
+      if (n.isLocked) return; // notas com senha não entram em texto no ZIP
+      mdFolder.file(((n.title || 'nota').replace(/[\\/:*?"<>|]/g, '-').slice(0, 60) || 'nota') + '.md',
+        '# ' + (n.title || 'Sem título') + '\n\n' + htmlToMarkdown(n.contentHtml));
+    });
+    const blob = await zip.generateAsync({ type: 'blob' });
+    downloadFile('caderno-verde-backup-' + stamp + '.zip', blob, 'application/zip');
+    state.settings.lastBackupAt = nowIso(); saveSettings();
+    toast('Backup em ZIP baixado. Guarde esse arquivo com cuidado.');
+  } catch (e) {
+    // Sem internet para o JSZip: baixa o backup em JSON, que também pode ser importado depois.
+    downloadFile('caderno-verde-backup-' + stamp + '.json', JSON.stringify(data, null, 2), 'application/json');
+    state.settings.lastBackupAt = nowIso(); saveSettings();
+    toast('Backup em JSON baixado (o ZIP precisa de internet para carregar a biblioteca).');
+  }
+}
+function emailBackup() {
+  // Sem servidor não dá para enviar o e-mail com anexo de verdade.
+  // O mais próximo num site estático: baixar o backup e abrir o e-mail
+  // com o assunto e o texto prontos, para anexar o arquivo baixado.
+  exportBackupZip();
+  const subject = encodeURIComponent('Backup Caderno Verde — ' + new Date().toLocaleDateString('pt-BR'));
+  const body = encodeURIComponent('Olá,\n\nSegue em anexo o backup do Caderno Verde (' + new Date().toLocaleDateString('pt-BR') + ').\n\nAnexe o arquivo ZIP que acabou de baixar antes de enviar.\n\n— Caderno Verde');
+  window.location.href = 'mailto:' + encodeURIComponent(state.user && state.user.email ? state.user.email : '') +
+    '?subject=' + subject + '&body=' + body;
+  toast('Backup baixado. Anexe o arquivo ZIP no e-mail que abriu.');
+}
+function parseEnex(xmlText, fileName) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'text/xml');
+  const noteNodes = Array.from(doc.querySelectorAll('en-export > note, note'));
+  const now = nowIso();
+  const nbName = (fileName || '').replace(/\.enex$/i, '').trim() || 'Importado Evernote';
+  const notebook = { id: 'nb-enex-' + uid().slice(0, 8), name: nbName.slice(0, 100), color: '#16a34a', icon: '🐘', isPinned: false, createdAt: now, updatedAt: now };
+  const parseTs = (raw) => {
+    const m = String(raw || '').trim().match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/);
+    return m ? m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + '.000Z' : now;
+  };
+  const notes = noteNodes.slice(0, 200).map((node) => {
+    const title = (node.querySelector('title') ? node.querySelector('title').textContent : 'Nota Evernote').trim().slice(0, 300);
+    let contentRaw = node.querySelector('content') ? node.querySelector('content').textContent : '<p></p>';
+    const bodyMatch = String(contentRaw).match(/<en-note[^>]*>([\s\S]*?)<\/en-note>/i);
+    if (bodyMatch) contentRaw = bodyMatch[1];
+    contentRaw = contentRaw.replace(/<en-todo\b([^>]*)?\/?>/gi, (_f, attrs) => {
+      const checked = /checked\s*=\s*["']?true["']?/i.test(attrs || '');
+      return '<input type="checkbox"' + (checked ? ' checked="checked"' : '') + ' /> ';
+    }).replace(/<\/?en-media[^>]*>/gi, '');
+    const tags = Array.from(node.querySelectorAll('tag')).map((t) => (t.textContent || '').trim().slice(0, 40)).filter(Boolean);
+    return normalizeNote({
+      id: uid(), notebookId: notebook.id, title: title,
+      contentHtml: contentRaw || '<p></p>', contentText: plainTextOf(contentRaw),
+      tags: tags, isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
+      priority: null, dueDate: null, recurrence: null, wordGoal: null,
+      reminderAt: null, trashedAt: null,
+      hasChecklist: contentRaw.includes('type="checkbox"'),
+      createdAt: parseTs(node.querySelector('created') ? node.querySelector('created').textContent : null),
+      updatedAt: parseTs(node.querySelector('updated') ? node.querySelector('updated').textContent : null)
+    });
+  });
+  return { notebooks: [notebook], notes: notes };
+}
+async function importFile(file) {
+  const name = file.name.toLowerCase();
+  try {
+    if (name.endsWith('.enex') || name.endsWith('.xml')) {
+      const data = parseEnex(await file.text(), file.name);
+      data.notebooks.forEach((nb) => { upsertNotebook(nb); if (state.mode === 'cloud') saveDoc('notebooks', nb); });
+      data.notes.forEach((n) => { upsertNote(n); if (state.mode === 'cloud') saveDoc('notes', n); });
+      renderAll();
+      toast(data.notes.length + ' nota(s) importada(s) do Evernote no caderno “' + data.notebooks[0].name + '”.');
+      return;
+    }
+    if (name.endsWith('.zip')) {
+      await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+      const zip = await window.JSZip.loadAsync(file);
+      const entry = zip.file('backup.json');
+      if (!entry) { toast('Este ZIP não é um backup do Caderno Verde (falta o backup.json).'); return; }
+      importBackupJson(JSON.parse(await entry.async('string')));
+      return;
+    }
+    if (name.endsWith('.json')) {
+      importBackupJson(JSON.parse(await file.text()));
+      return;
+    }
+    toast('Formato não reconhecido. Use .enex (Evernote), .json ou .zip (backup).');
+  } catch (e) {
+    console.error(e);
+    toast('Não foi possível importar este arquivo. Verifique se ele é um .enex, .json ou .zip válido.');
+  }
+}
+function importBackupJson(data) {
+  if (!data || !Array.isArray(data.notes)) { toast('Backup inválido: não encontrei as notas.'); return; }
+  let added = 0, skipped = 0;
+  (data.notebooks || []).forEach((nb) => {
+    if (state.notebooks.some((x) => x.id === nb.id)) { skipped++; return; }
+    upsertNotebook(nb); if (state.mode === 'cloud') saveDoc('notebooks', nb); added++;
+  });
+  data.notes.forEach((n) => {
+    const existing = state.notes.find((x) => x.id === n.id);
+    if (existing && new Date(existing.updatedAt) >= new Date(n.updatedAt || 0)) { skipped++; return; }
+    upsertNote(n); if (state.mode === 'cloud') saveDoc('notes', n); added++;
+  });
+  renderAll();
+  toast('Backup importado: ' + added + ' item(ns) adicionado(s)/atualizado(s), ' + skipped + ' já estavam iguais.');
+}
+
+/* ---------------- modal genérico ---------------- */
+function openModal(title, bodyEl) {
+  $('#modal-title').textContent = title;
+  const body = $('#modal-body'); body.innerHTML = ''; body.appendChild(bodyEl);
+  $('#modal-overlay').classList.remove('hidden');
+}
+function closeModal() { $('#modal-overlay').classList.add('hidden'); }
+function modalRow(label, rightEl) {
+  const row = document.createElement('div'); row.className = 'modal-row';
+  const span = document.createElement('span'); span.textContent = label;
+  row.appendChild(span); row.appendChild(rightEl);
+  return row;
+}
+function openNotebookModal(nb) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML =
+    '<label>Nome do caderno<input id="m-nb-name" type="text" maxlength="60" value="' + esc(nb.name) + '"></label>' +
+    '<label>Ícone<select id="m-nb-icon">' + NOTEBOOK_ICONS.map((i) => '<option value="' + i + '"' + (nb.icon === i ? ' selected' : '') + '>' + i + '</option>').join('') + '</select></label>' +
+    '<label>Cor<select id="m-nb-color">' + NOTEBOOK_COLORS.map((c) => '<option value="' + c + '"' + (nb.color === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></label>';
+  const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'btn-ghost';
+  pinBtn.textContent = nb.isPinned ? '📌 Desafixar do topo' : '📌 Fixar no topo';
+  pinBtn.addEventListener('click', () => {
+    const patch = { ...nb, isPinned: !nb.isPinned, updatedAt: nowIso() };
+    upsertNotebook(patch); if (state.mode === 'cloud') saveDoc('notebooks', patch);
+    closeModal(); renderAll(); toast(patch.isPinned ? 'Caderno fixado no topo.' : 'Caderno desafixado.');
+  });
+  const dupBtn = document.createElement('button'); dupBtn.type = 'button'; dupBtn.className = 'btn-ghost';
+  dupBtn.textContent = '⧉ Duplicar caderno (com as notas)';
+  dupBtn.addEventListener('click', () => {
+    const copy = newNotebook(nb.name + ' (cópia)', nb.color, nb.icon);
+    // Notas com senha não são copiadas: o conteúdo criptografado não pode ser lido sem a senha.
+    state.notes.filter((n) => n.notebookId === nb.id && !n.trashedAt && !n.isLocked).forEach((n) => {
+      newNote({
+        notebookId: copy.id, title: n.title, contentHtml: n.contentHtml, contentText: n.contentText,
+        tags: [...(n.tags || [])], isFavorite: n.isFavorite, isPinned: false, isArchived: !!n.isArchived,
+        isLocked: false, priority: n.priority, dueDate: n.dueDate, recurrence: n.recurrence,
+        wordGoal: n.wordGoal, reminderAt: null
+      });
+    });
+    closeModal(); renderAll(); toast('Caderno duplicado.');
+  });
+  const saveBtn = document.createElement('button'); saveBtn.type = 'button'; saveBtn.className = 'btn-primary';
+  saveBtn.textContent = 'Salvar';
+  saveBtn.addEventListener('click', () => {
+    const name = wrap.querySelector('#m-nb-name').value.trim();
+    if (!name) { toast('Dê um nome ao caderno.'); return; }
+    const patch = { ...nb, name: name, icon: wrap.querySelector('#m-nb-icon').value, color: wrap.querySelector('#m-nb-color').value, updatedAt: nowIso() };
+    upsertNotebook(patch); if (state.mode === 'cloud') saveDoc('notebooks', patch);
+    closeModal(); renderAll(); toast('Caderno atualizado.');
+  });
+  const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.className = 'btn-danger';
+  delBtn.textContent = '🗑️ Excluir caderno';
+  delBtn.addEventListener('click', () => {
+    if (!confirm('Excluir o caderno "' + nb.name + '"? As notas dele vão para a Caixa de entrada.')) return;
+    state.notes.filter((n) => n.notebookId === nb.id).forEach((n) => {
+      const p = { ...n, notebookId: null, updatedAt: nowIso() };
+      upsertNote(p); if (state.mode === 'cloud') saveDoc('notes', p);
+    });
+    state.notebooks = state.notebooks.filter((x) => x.id !== nb.id);
+    if (state.mode === 'cloud') deleteDoc('notebooks', nb.id); else persist();
+    if (state.viewNotebookId === nb.id) { state.view = 'home'; state.viewNotebookId = null; }
+    closeModal(); renderAll(); toast('Caderno excluído.');
+  });
+  wrap.appendChild(pinBtn); wrap.appendChild(dupBtn); wrap.appendChild(saveBtn); wrap.appendChild(delBtn);
+  openModal('Configurar caderno', wrap);
+}
+function openTagsModal() {
+  const wrap = document.createElement('div');
+  const tags = allTags();
+  if (!tags.length) { wrap.innerHTML = '<p class="muted">Nenhuma etiqueta ainda. Adicione tags nas notas para gerenciá-las aqui.</p>'; }
+  tags.forEach((t) => {
+    const row = document.createElement('div'); row.className = 'modal-row';
+    const input = document.createElement('input'); input.type = 'text'; input.value = t;
+    input.style.width = '55%';
+    const count = document.createElement('span'); count.className = 'muted'; count.textContent = tagCount(t) + ' nota(s)';
+    const renameBtn = document.createElement('button'); renameBtn.type = 'button'; renameBtn.className = 'btn-ghost btn-small';
+    renameBtn.textContent = 'Renomear';
+    renameBtn.addEventListener('click', () => {
+      const next = input.value.trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-');
+      if (!next || next === t) return;
+      state.notes.forEach((n) => {
+        if ((n.tags || []).includes(t)) {
+          const patch = { ...n, tags: n.tags.map((x) => (x === t ? next : x)), updatedAt: nowIso() };
+          upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        }
+      });
+      closeModal(); renderAll(); toast('Etiqueta renomeada em todas as notas.');
+    });
+    const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.className = 'btn-danger btn-small';
+    delBtn.textContent = 'Excluir';
+    delBtn.addEventListener('click', () => {
+      if (!confirm('Remover a etiqueta #' + t + ' de todas as notas?')) return;
+      state.notes.forEach((n) => {
+        if ((n.tags || []).includes(t)) {
+          const patch = { ...n, tags: n.tags.filter((x) => x !== t), updatedAt: nowIso() };
+          upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        }
+      });
+      closeModal(); renderAll(); toast('Etiqueta removida de todas as notas.');
+    });
+    row.appendChild(input); row.appendChild(count); row.appendChild(renameBtn); row.appendChild(delBtn);
+    wrap.appendChild(row);
+  });
+  openModal('Gerenciar etiquetas (' + tags.length + ')', wrap);
+}
+function openVersionsModal() {
+  const n = currentNote(); if (!n) return;
+  const wrap = document.createElement('div');
+  const versions = (loadVersions()[n.id] || []);
+  if (!versions.length) {
+    wrap.innerHTML = '<p class="muted">Ainda não há versões salvas desta nota. As versões são guardadas automaticamente quando você edita (no máximo 1 a cada 5 minutos, até 5 versões).</p>';
+  }
+  versions.forEach((v) => {
+    const item = document.createElement('div'); item.className = 'version-item';
+    item.innerHTML = '<strong>' + esc(fmtDateTime(v.savedAt)) + '</strong><p>' + esc((v.title || 'Sem título') + ' — ' + plainTextOf(v.contentHtml).slice(0, 120)) + '</p>';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn-primary btn-small';
+    btn.textContent = 'Restaurar esta versão';
+    btn.addEventListener('click', () => {
+      recordVersion(currentNote());
+      const patch = { ...n, title: v.title, contentHtml: v.contentHtml, contentText: v.contentText, updatedAt: nowIso() };
+      delete decryptedCache[n.id];
+      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      closeModal(); renderAll(); toast('Versão restaurada.');
+    });
+    item.appendChild(btn);
+    wrap.appendChild(item);
+  });
+  openModal('Versões de “' + (n.title || 'Sem título') + '”', wrap);
+}
+async function openLockModal() {
+  const n = currentNote(); if (!n) return;
+  const wrap = document.createElement('div');
+  if (n.isLocked) {
+    wrap.innerHTML = '<p>Esta nota está protegida por senha. Para remover a proteção, digite a senha atual.</p>' +
+      '<label>Senha atual<input id="m-lock-pw" type="password" autocomplete="off"></label>';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn-danger';
+    btn.textContent = 'Remover a senha da nota';
+    btn.addEventListener('click', async () => {
+      const pw = wrap.querySelector('#m-lock-pw').value;
+      try {
+        const plain = await decryptHtml(n.contentHtml, pw);
+        const patch = { ...n, isLocked: false, contentHtml: plain, contentText: plainTextOf(plain), updatedAt: nowIso() };
+        delete notePasswords[n.id]; delete decryptedCache[n.id];
+        upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        closeModal(); renderAll(); toast('Senha removida da nota.');
+      } catch (e) { toast('Senha incorreta.'); }
+    });
+    wrap.appendChild(btn);
+  } else {
+    wrap.innerHTML = '<p>A nota será criptografada com a senha (AES-GCM, igual ao NotaViva). Sem a senha, ninguém consegue ler o conteúdo — nem no Firestore. Guarde a senha com cuidado: <strong>não há como recuperar</strong>.</p>' +
+      '<label>Senha<input id="m-lock-pw" type="password" autocomplete="off"></label>' +
+      '<label>Repita a senha<input id="m-lock-pw2" type="password" autocomplete="off"></label>';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn-primary';
+    btn.textContent = 'Proteger nota com senha';
+    btn.addEventListener('click', async () => {
+      const pw = wrap.querySelector('#m-lock-pw').value;
+      const pw2 = wrap.querySelector('#m-lock-pw2').value;
+      if (!pw || pw.length < 4) { toast('A senha precisa ter pelo menos 4 caracteres.'); return; }
+      if (pw !== pw2) { toast('As senhas não são iguais.'); return; }
+      try {
+        const html = $('#note-editor').innerHTML;
+        const enc = await encryptHtml(html, pw);
+        notePasswords[n.id] = pw; decryptedCache[n.id] = html;
+        const patch = { ...n, isLocked: true, contentHtml: enc, contentText: '🔒 Nota protegida por senha', updatedAt: nowIso() };
+        upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        closeModal(); renderAll(); toast('Nota protegida com senha.');
+      } catch (e) { toast('Não foi possível criptografar a nota neste navegador.'); }
+    });
+    wrap.appendChild(btn);
+  }
+  openModal('Proteger nota com senha', wrap);
+}
+function openSettingsModal() {
+  const wrap = document.createElement('div');
+  const s = state.settings;
+  wrap.innerHTML =
+    '<p class="muted">Modo: <strong>' + (state.mode === 'cloud' ? 'Nuvem (Firebase)' : 'Local') + '</strong> · ' +
+    state.notebooks.length + ' caderno(s) · ' + state.notes.length + ' nota(s) · ' +
+    (state.online ? 'Online' : 'Offline') + '</p>' +
+    '<label><input id="m-set-reminder" type="checkbox"' + (s.backupReminder ? ' checked' : '') + '> Lembrar de fazer backup nos dias abaixo</label>' +
+    '<label>Dias de backup (segure Ctrl para escolher vários)<select id="m-set-days" multiple size="7">' +
+    ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'].map((d, i) =>
+      '<option value="' + i + '"' + (s.backupDays.includes(i) ? ' selected' : '') + '>' + d + '</option>').join('') +
+    '</select></label>' +
+    '<p class="muted">Último backup: ' + (s.lastBackupAt ? fmtDateTime(s.lastBackupAt) : 'nunca') + '</p>';
+  const pinSection = document.createElement('div');
+  pinSection.innerHTML = '<h3>PIN deste aparelho</h3><p class="muted">O PIN pede a senha toda vez que o app abre neste aparelho. Ele não viaja para a nuvem e não protege as notas no Firestore — para proteger uma nota, use “Proteger com senha” na nota.</p>' +
+    '<label>Novo PIN (4 a 12 dígitos)<input id="m-set-pin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>';
+  const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'btn-primary';
+  pinBtn.textContent = pinHash() ? 'Trocar PIN' : 'Ativar PIN';
+  pinBtn.addEventListener('click', async () => {
+    const pin = pinSection.querySelector('#m-set-pin').value;
+    if (!/^\d{4,12}$/.test(pin)) { toast('O PIN precisa ter de 4 a 12 dígitos.'); return; }
+    try { localStorage.setItem(PIN_KEY, await hashPin(pin)); } catch (e) {}
+    closeModal(); toast('PIN ativado neste aparelho.');
+  });
+  const pinRemove = document.createElement('button'); pinRemove.type = 'button'; pinRemove.className = 'btn-ghost';
+  pinRemove.textContent = 'Remover PIN';
+  pinRemove.addEventListener('click', () => {
+    try { localStorage.removeItem(PIN_KEY); } catch (e) {}
+    closeModal(); toast('PIN removido deste aparelho.');
+  });
+  pinSection.appendChild(pinBtn); pinSection.appendChild(pinRemove);
+  const backupBtn = document.createElement('button'); backupBtn.type = 'button'; backupBtn.className = 'btn-primary';
+  backupBtn.textContent = '💾 Fazer backup agora (ZIP)';
+  backupBtn.addEventListener('click', () => { exportBackupZip(); });
+  const emailBtn = document.createElement('button'); emailBtn.type = 'button'; emailBtn.className = 'btn-ghost';
+  emailBtn.textContent = '✉️ Enviar backup por e-mail (baixa o ZIP e abre o e-mail)';
+  emailBtn.addEventListener('click', () => { emailBackup(); });
+  const saveBtn = document.createElement('button'); saveBtn.type = 'button'; saveBtn.className = 'btn-primary';
+  saveBtn.textContent = 'Salvar configurações';
+  saveBtn.addEventListener('click', () => {
+    state.settings.backupReminder = wrap.querySelector('#m-set-reminder').checked;
+    state.settings.backupDays = Array.from(wrap.querySelector('#m-set-days').selectedOptions).map((o) => parseInt(o.value, 10));
+    saveSettings(); closeModal(); toast('Configurações salvas.');
+  });
+  wrap.appendChild(pinSection); wrap.appendChild(backupBtn); wrap.appendChild(emailBtn); wrap.appendChild(saveBtn);
+  openModal('Configurações', wrap);
+}
+
+/* ---------------- paleta de comandos (Ctrl+K) ---------------- */
+let paletteIndex = 0;
+let paletteItems = [];
+function paletteCommands() {
+  const cmds = [
+    { kind: 'Ação', label: 'Nova nota', hint: 'Ctrl+N', run: () => { const n = newNote(); openNote(n.id); } },
+    { kind: 'Ação', label: 'Ir para Início', run: () => goView('home') },
+    { kind: 'Ação', label: 'Ir para Caixa de entrada', run: () => goView('inbox') },
+    { kind: 'Ação', label: 'Ir para Tarefas', run: () => goView('tasks') },
+    { kind: 'Ação', label: 'Ir para Kanban', run: () => goView('kanban') },
+    { kind: 'Ação', label: 'Ir para Favoritos', run: () => goView('favorites') },
+    { kind: 'Ação', label: 'Ir para Arquivadas', run: () => goView('archived') },
+    { kind: 'Ação', label: 'Ir para Lembretes', run: () => goView('reminders') },
+    { kind: 'Ação', label: 'Ir para Lixeira', run: () => goView('trash') },
+    { kind: 'Ação', label: 'Backup de todas as notas (ZIP)', run: () => exportBackupZip() },
+    { kind: 'Ação', label: 'Importar (Evernote / backup)', run: () => $('#import-file').click() },
+    { kind: 'Ação', label: 'Gerenciar etiquetas', run: () => openTagsModal() },
+    { kind: 'Ação', label: 'Configurações', run: () => openSettingsModal() },
+    { kind: 'Ação', label: 'Instalar aplicativo (PWA)', run: () => installPwa() }
+  ];
+  state.notebooks.forEach((nb) => cmds.push({ kind: 'Caderno', label: (nb.icon || '📗') + ' ' + nb.name, run: () => { state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll(); } }));
+  activeNotes().slice(0, 50).forEach((n) => cmds.push({ kind: 'Nota', label: n.title || 'Sem título', hint: snippet(n.contentHtml).slice(0, 40), run: () => openNote(n.id) }));
+  return cmds;
+}
+function goView(view) { state.view = view; state.viewNotebookId = null; state.viewTag = null; state.openNoteId = null; renderAll(); }
+function openPalette() {
+  $('#palette-overlay').classList.remove('hidden');
+  const input = $('#palette-input'); input.value = '';
+  renderPalette('');
+  setTimeout(() => input.focus(), 30);
+}
+function closePalette() { $('#palette-overlay').classList.add('hidden'); }
+function renderPalette(q) {
+  const query = norm(q.trim());
+  paletteItems = paletteCommands().filter((c) => !query || norm(c.label + ' ' + (c.hint || '')).includes(query)).slice(0, 30);
+  paletteIndex = 0;
+  const ul = $('#palette-list'); ul.innerHTML = '';
+  if (!paletteItems.length) { ul.innerHTML = '<li class="muted">Nada encontrado.</li>'; return; }
+  paletteItems.forEach((item, i) => {
+    const li = document.createElement('li');
+    if (i === paletteIndex) li.className = 'selected';
+    li.innerHTML = '<span class="p-kind">' + esc(item.kind) + '</span><span>' + esc(item.label) + '</span>' +
+      (item.hint ? '<span class="muted">' + esc(item.hint) + '</span>' : '');
+    li.addEventListener('click', () => { closePalette(); item.run(); });
+    ul.appendChild(li);
+  });
+}
+function paletteMove(delta) {
+  if (!paletteItems.length) return;
+  paletteIndex = (paletteIndex + delta + paletteItems.length) % paletteItems.length;
+  $$('#palette-list li').forEach((li, i) => li.classList.toggle('selected', i === paletteIndex));
+}
+
+/* ---------------- PWA: instalar ---------------- */
+function installPwa() {
+  if (state.deferredInstallPrompt) {
+    state.deferredInstallPrompt.prompt();
+    state.deferredInstallPrompt.userChoice.then(() => { state.deferredInstallPrompt = null; $('#btn-install').classList.add('hidden'); });
+  } else {
+    toast('Para instalar: no navegador, use o menu ⋮ → “Instalar Caderno Verde” (ou o ícone de instalar na barra de endereço).');
+  }
+}
+
+/* ---------------- gravação de áudio ---------------- */
+let mediaRecorder = null, audioChunks = [];
+async function toggleAudioRecording(btn) {
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    btn.classList.remove('recording'); btn.textContent = '🎙️ Áudio';
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size) audioChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      if (blob.size > 2 * 1024 * 1024) { toast('Áudio muito longo (limite ~2 MB por gravação). Grave em trechos menores.'); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const ed = $('#note-editor');
+        ed.focus();
+        document.execCommand('insertHTML', false, '<p><audio controls src="' + reader.result + '"></audio></p><p></p>');
+        scheduleSave();
+        toast('Áudio inserido na nota.');
+      };
+      reader.readAsDataURL(blob);
+    };
+    mediaRecorder.start();
+    btn.classList.add('recording'); btn.textContent = '⏹️ Parar gravação';
+    toast('Gravando áudio… toque de novo para parar.');
+  } catch (e) {
+    toast('Não foi possível acessar o microfone. Verifique a permissão do navegador.');
+  }
+}
 
 /* ---------------- eventos ---------------- */
 function bindEvents() {
   $('#btn-google').addEventListener('click', signInGoogle);
   $('#btn-local').addEventListener('click', () => enterApp({ name: 'Modo local', email: '' }, 'local'));
   $('#btn-logout').addEventListener('click', signOut);
-  $('#btn-menu').addEventListener('click', () => $('#sidebar').classList.add('open'));
-  $('#btn-close-menu').addEventListener('click', () => $('#sidebar').classList.remove('open'));
+  $('#btn-pin-unlock').addEventListener('click', unlockWithPin);
+  $('#pin-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockWithPin(); });
+  $('#btn-pin-forgot').addEventListener('click', () => {
+    if (!confirm('Remover o PIN deste aparelho? As notas não são apagadas.')) return;
+    try { localStorage.removeItem(PIN_KEY); } catch (e) {}
+    $('#pin-screen').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    toast('PIN removido deste aparelho.');
+  });
+  $('#btn-menu').addEventListener('click', () => {
+    $('#sidebar').classList.add('open');
+    document.body.dataset.mobilePanel = 'sidebar';
+  });
+  $('#btn-close-menu').addEventListener('click', () => {
+    $('#sidebar').classList.remove('open');
+    document.body.dataset.mobilePanel = state.openNoteId ? 'editor' : 'list';
+  });
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => {
-    state.view = b.dataset.view; state.viewNotebookId = null; state.viewTag = null;
-    state.openNoteId = null; state.query = ''; $('#search-input').value = ''; renderAll();
+    goView(b.dataset.view);
+    $('#search-input').value = ''; state.query = '';
   }));
   $('#search-input').addEventListener('input', (e) => {
-    state.query = e.target.value; state.openNoteId = null;
+    state.query = e.target.value;
     if (state.view === 'home') state.view = 'inbox';
-    renderList(); $('#view-home').classList.add('hidden'); $('#view-list').classList.remove('hidden');
+    renderList();
+    $('#view-home').classList.add('hidden');
+    document.body.dataset.mobilePanel = 'list';
   });
+  $('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); openPalette(); } });
   $('#sort-select').addEventListener('change', (e) => { state.sort = e.target.value; renderList(); });
+  $$('#kanban-toggle button').forEach((b) => b.addEventListener('click', () => {
+    state.kanbanGroup = b.dataset.kanbanGroup; renderKanban();
+    $$('#kanban-toggle button').forEach((x) => x.classList.toggle('active', x === b));
+  }));
   const makeNote = () => { const n = newNote(); openNote(n.id); };
   $('#btn-new-note').addEventListener('click', makeNote);
   $('#btn-new-note-2').addEventListener('click', makeNote);
+  $('#btn-new-note-3').addEventListener('click', makeNote);
   $('#btn-new-notebook').addEventListener('click', () => {
     $('#notebook-form').classList.remove('hidden');
     const picker = $('#color-picker'); picker.innerHTML = '';
@@ -585,12 +1457,14 @@ function bindEvents() {
     e.preventDefault();
     const name = $('#notebook-name').value;
     const color = ($('.color-swatch.selected') || {}).dataset?.color || NOTEBOOK_COLORS[0];
+    const icon = $('#notebook-icon').value || '📗';
     if (!name.trim()) return;
-    const nb = newNotebook(name, color);
+    const nb = newNotebook(name, color, icon);
     $('#notebook-form').classList.add('hidden'); $('#notebook-name').value = '';
     state.view = 'notebook'; state.viewNotebookId = nb.id; state.openNoteId = null;
     renderAll(); toast('Caderno criado.');
   });
+  $('#btn-manage-tags').addEventListener('click', openTagsModal);
   $('#btn-scratch-to-note').addEventListener('click', () => {
     const txt = $('#scratchpad').value.trim();
     if (!txt) { toast('Escreva algo no rascunho primeiro.'); return; }
@@ -599,9 +1473,17 @@ function bindEvents() {
     $('#scratchpad').value = '';
     openNote(note.id); toast('Rascunho transformado em nota.');
   });
-  $('#btn-back').addEventListener('click', () => { saveOpenNote(); state.openNoteId = null; renderAll(); });
+  $('#btn-back').addEventListener('click', () => {
+    if (state.openNoteId) saveOpenNote();
+    state.openNoteId = null; renderAll();
+    document.body.dataset.mobilePanel = 'list';
+  });
   $('#note-title').addEventListener('input', scheduleSave);
   $('#note-notebook').addEventListener('change', scheduleSave);
+  $('#note-priority').addEventListener('change', scheduleSave);
+  $('#note-due').addEventListener('change', scheduleSave);
+  $('#note-recurrence').addEventListener('change', scheduleSave);
+  $('#note-goal').addEventListener('change', scheduleSave);
   $('#note-reminder').addEventListener('change', scheduleSave);
   const ed = $('#note-editor');
   ed.addEventListener('input', scheduleSave);
@@ -617,7 +1499,7 @@ function bindEvents() {
     const text = (e.clipboardData || window.clipboardData).getData('text/plain');
     document.execCommand('insertText', false, text);
   });
-  $$('.toolbar button').forEach((b) => b.addEventListener('click', (e) => {
+  $$('.toolbar button[data-cmd]').forEach((b) => b.addEventListener('click', (e) => {
     e.preventDefault(); ed.focus();
     const cmd = b.dataset.cmd;
     if (cmd === 'checklist') {
@@ -625,6 +1507,12 @@ function bindEvents() {
     } else if (cmd === 'createLink') {
       const url = prompt('Endereço do link (https://…):');
       if (url) document.execCommand('createLink', false, url);
+    } else if (cmd === 'math') {
+      const tex = prompt('Fórmula (ex.: E=mc^2):');
+      if (tex) document.execCommand('insertHTML', false, '<div class="math-block" data-katex="' + esc(tex) + '">$$' + esc(tex) + '$$</div><p></p>');
+    } else if (cmd === 'mermaid') {
+      document.execCommand('insertHTML', false, '<pre class="mermaid">graph TD\n  A[Início] --> B[Fim]</pre><p></p>');
+      toast('Edite o texto do diagrama dentro do bloco; ele é renderizado ao abrir a nota.');
     } else if (cmd.startsWith('formatBlock:')) {
       document.execCommand('formatBlock', false, cmd.split(':')[1]);
     } else if (cmd === 'removeFormat') {
@@ -634,6 +1522,7 @@ function bindEvents() {
     }
     scheduleSave();
   }));
+  $('#btn-record-audio').addEventListener('click', (e) => toggleAudioRecording(e.currentTarget));
   $('#tag-input').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     e.preventDefault();
@@ -648,17 +1537,38 @@ function bindEvents() {
   });
   $('#btn-favorite').addEventListener('click', () => toggleFlag('isFavorite', 'Favorito'));
   $('#btn-pin').addEventListener('click', () => toggleFlag('isPinned', 'Fixado'));
+  $('#btn-archive').addEventListener('click', () => { const n = currentNote(); if (n) archiveNote(n); });
+  $('#btn-lock').addEventListener('click', openLockModal);
+  $('#btn-versions').addEventListener('click', openVersionsModal);
+  $('#btn-unlock-note').addEventListener('click', async () => {
+    const n = currentNote(); if (!n) return;
+    const pw = $('#lock-password').value;
+    const err = $('#lock-error');
+    try {
+      const plain = await decryptHtml(n.contentHtml, pw);
+      notePasswords[n.id] = pw; decryptedCache[n.id] = plain;
+      err.classList.add('hidden');
+      renderEditor();
+      const ed2 = $('#note-editor'); if (ed2) ed2.focus();
+    } catch (e) {
+      err.textContent = 'Senha incorreta.';
+      err.classList.remove('hidden');
+    }
+  });
+  $('#lock-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-unlock-note').click(); });
   $('#btn-duplicate').addEventListener('click', () => {
     const n = currentNote(); if (!n) return;
     saveOpenNote();
     const copy = newNote({
       title: (n.title || 'Sem título') + ' (cópia)', contentHtml: $('#note-editor').innerHTML,
       contentText: $('#note-editor').textContent || '', tags: [...(n.tags || [])],
-      notebookId: n.notebookId, isFavorite: false, isPinned: false, reminderAt: null
+      notebookId: n.notebookId, isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
+      priority: n.priority, dueDate: n.dueDate, recurrence: n.recurrence, reminderAt: null
     });
     openNote(copy.id); toast('Nota duplicada.');
   });
   $('#btn-export').addEventListener('click', () => { const n = currentNote(); if (n) { saveOpenNote(); exportMarkdown({ ...n, contentHtml: $('#note-editor').innerHTML }); } });
+  $('#btn-export-pdf').addEventListener('click', () => { saveOpenNote(); window.print(); });
   $('#btn-trash').addEventListener('click', () => { const n = currentNote(); if (n) trashNote(n); });
   $('#btn-restore').addEventListener('click', () => { const n = currentNote(); if (n) restoreNote(n); });
   $('#btn-delete-forever').addEventListener('click', () => { const n = currentNote(); if (n) deleteForever(n); });
@@ -669,6 +1579,48 @@ function bindEvents() {
     state.notes = state.notes.filter((n) => !n.trashedAt);
     if (state.mode === 'local') persist();
     renderAll(); toast('Lixeira esvaziada.');
+  });
+  $('#btn-backup').addEventListener('click', exportBackupZip);
+  $('#btn-import').addEventListener('click', () => $('#import-file').click());
+  $('#import-file').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) importFile(file);
+    e.target.value = '';
+  });
+  $('#btn-settings').addEventListener('click', openSettingsModal);
+  $('#btn-install').addEventListener('click', installPwa);
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    $('#btn-install').classList.remove('hidden');
+  });
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    $('#btn-install').classList.add('hidden');
+    toast('Caderno Verde instalado.');
+  });
+  $('#modal-close').addEventListener('click', closeModal);
+  $('#modal-overlay').addEventListener('click', (e) => { if (e.target === $('#modal-overlay')) closeModal(); });
+  $('#palette-input').addEventListener('input', (e) => renderPalette(e.target.value));
+  $('#palette-input').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); paletteMove(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); paletteMove(-1); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const item = paletteItems[paletteIndex];
+      if (item) { closePalette(); item.run(); }
+    }
+  });
+  $('#palette-overlay').addEventListener('click', (e) => { if (e.target === $('#palette-overlay')) closePalette(); });
+  window.addEventListener('online', updateNetStatus);
+  window.addEventListener('offline', updateNetStatus);
+  document.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (e.key === 'Escape') { closePalette(); closeModal(); return; }
+    if ($('#app').classList.contains('hidden')) return;
+    if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); const n = newNote(); openNote(n.id); return; }
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (state.openNoteId) saveOpenNote(); }
   });
   window.addEventListener('beforeunload', () => { if (state.openNoteId) saveOpenNote(); });
 }
@@ -681,6 +1633,8 @@ function boot() {
   // chegasse, o login nunca aparecia. Com o login já visível, o Firebase
   // apenas troca para o app quando confirma um usuário logado.
   try { bindEvents(); } catch (e) { console.error('Falha ao ligar os botões:', e); }
+  updateNetStatus();
+  registerServiceWorker();
   showLogin();
   if (FIREBASE_READY && initFirebase()) {
     auth.onAuthStateChanged((user) => {
