@@ -1,10 +1,8 @@
 /* ============================================================================
    Caderno Verde — Configuração do Firebase
    ----------------------------------------------------------------------------
-   ESTE ARQUIVO CONTÉM APENAS VALORES DE EXEMPLO (PLACEHOLDER).
-   Nenhuma chave real foi colocada aqui. Sem preencher com a configuração do
-   SEU projeto no Firebase, o app abre em MODO LOCAL: as notas ficam salvas
-   só neste navegador (localStorage) e NÃO sincronizam na nuvem.
+   Configuração real do projeto Firebase caderno-verde-muse-333fa.
+   Preenchida em 2026-12-10 com os dados enviados pelo usuário.
 
    Como ativar (passo a passo em FIREBASE_SETUP.md):
    1. Crie um projeto em https://console.firebase.google.com
@@ -16,19 +14,17 @@
    ========================================================================== */
 
 // Coloque aqui o seu e-mail Google. Só os e-mails desta lista entram.
-// Exemplo: const ALLOWED_EMAILS = ["voce@gmail.com"];
 // Deixe vazio [] para permitir qualquer conta Google autenticada (não recomendado).
-const ALLOWED_EMAILS = [];
+const ALLOWED_EMAILS = ["wacacio2020@gmail.com"];
 
-// Configuração do Firebase (EXEMPLO — substitua pelos dados do seu projeto).
-// NÃO use estes valores: eles são apenas para mostrar o formato.
+// Configuração do Firebase do projeto caderno-verde-muse-333fa.
 const FIREBASE_CONFIG = {
-  apiKey: "SUA_API_KEY",
-  authDomain: "SEU_PROJETO.firebaseapp.com",
-  projectId: "SEU_PROJETO",
-  storageBucket: "SEU_PROJETO.appspot.com",
-  messagingSenderId: "SEU_MESSAGING_SENDER_ID",
-  appId: "SEU_APP_ID"
+  apiKey: "AIzaSyBYoHpk-zzYn1mswqowK1xEeEd2QEmWvsc",
+  authDomain: "caderno-verde-muse-333fa.firebaseapp.com",
+  projectId: "caderno-verde-muse-333fa",
+  storageBucket: "caderno-verde-muse-333fa.firebasestorage.app",
+  messagingSenderId: "191643000524",
+  appId: "1:191643000524:web:292d85f272e904f07dac69"
 };
 
 // Não edite abaixo desta linha: o app lê estas constantes.
