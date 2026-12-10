@@ -71,6 +71,7 @@
 
       <div class="sync-status" id="sync-status" role="status">Carregando…</div>
       <div class="net-status" id="net-status" role="status">● Online</div>
+      <div class="notes-total" id="notes-total" role="status">🗒️ 0 notas</div>
 
       <div class="search-box">
         <input id="search-input" type="search" placeholder="Buscar notas, tags… (Ctrl+K)" aria-label="Buscar notas">
@@ -142,6 +143,7 @@
     <section id="list-pane" class="list-pane" aria-label="Lista de notas">
       <div class="list-header">
         <h2 id="list-title">Notas</h2>
+        <span id="list-count" class="list-count" role="status"></span>
         <div class="list-tools">
           <select id="sort-select" aria-label="Ordenar notas">
             <option value="updated">Mais recentes</option>

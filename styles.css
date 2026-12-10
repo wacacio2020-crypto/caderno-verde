@@ -10,6 +10,7 @@
   --border: #e3ddd0;
   --accent: #00a82d;
   --accent-dark: #007a20;
+  --accent-soft: rgba(0, 168, 45, .12);
   --on-accent: #fff;
   --sidebar: #123528;
   --sidebar-2: #1a4636;
@@ -30,6 +31,7 @@
     --border: #2b362f;
     --accent: #2fbf57;
     --accent-dark: #2fbf57;
+    --accent-soft: rgba(47, 191, 87, .16);
     --on-accent: #06130a;
     --sidebar: #0c241b;
     --sidebar-2: #143528;
@@ -121,6 +123,8 @@ h1, h2, h3 { line-height: 1.25; }
 .sync-status.cloud { color: #7ee2a0; }
 .sync-status.local { color: #f0c46a; }
 .net-status { font-size: 13px; padding: 0 4px; color: #7ee2a0; }
+.notes-total { font-size: 14px; font-weight: 600; padding: 6px 10px; margin: 6px 0 2px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
+.list-count { display: inline-block; font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; margin-left: 6px; }
 .net-status.offline { color: #f0a13c; }
 .search-box input {
   width: 100%; padding: 10px 12px; border-radius: 10px; border: none;

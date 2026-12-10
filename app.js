@@ -593,6 +593,16 @@ function renderSidebar() {
     });
     tags.appendChild(b);
   });
+  // Contador total de notas na barra lateral: ativas + arquivadas + lixeira.
+  const totalEl = $('#notes-total');
+  if (totalEl) {
+    const total = activeNotes().length;
+    const arch = archivedNotes().length;
+    const trash = trashedNotes().length;
+    totalEl.textContent = '🗒️ ' + total + ' ' + (total === 1 ? 'nota' : 'notas') +
+      (arch ? ' · 📦 ' + arch + ' arquivada' + (arch === 1 ? '' : 's') : '') +
+      (trash ? ' · 🗑️ ' + trash + ' na lixeira' : '');
+  }
   const sum = $('#home-summary');
   if (sum) sum.textContent = activeNotes().length
     ? 'Você tem ' + activeNotes().length + ' ' + (activeNotes().length === 1 ? 'nota' : 'notas') +
@@ -637,6 +647,9 @@ function renderList() {
   const list = filteredNotes();
   $('#list-title').textContent = viewTitle() + (state.viewTag ? ' — #' + state.viewTag : '') +
     (state.query.trim() ? ' — busca: "' + state.query.trim() + '"' : '');
+  // Contador da lista atual: quantas notas estão aparecendo nesta visão/filtro.
+  const listCount = $('#list-count');
+  if (listCount) listCount.textContent = list.length + ' ' + (list.length === 1 ? 'nota' : 'notas');
   $('#list-empty').classList.toggle('hidden', list.length > 0);
   $('#btn-empty-trash').classList.toggle('hidden', state.view !== 'trash' || !trashedNotes().length);
   const ul = $('#note-list'); ul.innerHTML = '';
