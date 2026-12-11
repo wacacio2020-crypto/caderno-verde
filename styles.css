@@ -837,3 +837,100 @@ html[data-theme="dark"] .conflict-banner, html[data-theme="contrast"] .conflict-
   .print-notebook-area table { border-collapse: collapse; }
   .print-notebook-area th, .print-notebook-area td { border: 1px solid #bbb; padding: 6px 10px; }
 }
+
+/* Arquivos privados no Google Drive do dono */
+.note-editor img.drive-file {
+  display: block;
+  min-height: 120px;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  object-fit: contain;
+}
+.note-editor img.drive-file.drive-loading,
+.note-editor audio.drive-file.drive-loading { opacity: .72; }
+.note-editor img.drive-file.drive-error,
+.note-editor audio.drive-file.drive-error {
+  border: 1px dashed var(--danger);
+  background: var(--surface);
+}
+.drive-file-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.drive-file-status .drive-retry { margin-left: auto; }
+.note-editor .attachment .att-drive-note {
+  color: var(--dim);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.note-editor .attachment .drive-remove-attachment {
+  margin-left: auto;
+  flex: none;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.note-editor .attachment .att-size { margin-left: 0; }
+.drive-progress {
+  position: fixed;
+  left: 50%;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(560px, calc(100vw - 28px));
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .32);
+  font-size: 14px;
+}
+.drive-progress.hidden { display: none; }
+.drive-progress-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drive-progress-track {
+  flex: 1;
+  min-width: 70px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, .35);
+}
+.drive-progress-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width .18s ease;
+}
+.drive-progress-pct { flex: none; font-weight: 700; }
+@media (max-width: 900px) {
+  .note-editor .attachment { flex-wrap: wrap; }
+  .note-editor .attachment .drive-remove-attachment { margin-left: 0; }
+  .drive-file-status .drive-retry { margin-left: 0; }
+}
+@media print {
+  .drive-progress,
+  .drive-remove-attachment,
+  .drive-file-status .drive-retry { display: none !important; }
+  .drive-file-status { border: 1px solid #bbb; color: #333; }
+}
+
+#view-editor.read-mode .drive-remove-attachment { display: none !important; }

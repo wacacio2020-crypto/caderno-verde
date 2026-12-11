@@ -360,7 +360,7 @@ async function saveDoc(col, doc) {
       setSaveStatus('error');
       console.error('Erro ao salvar na nuvem:', e);
       const msg = e && e.code === 'invalid-argument'
-        ? 'A nota ficou grande demais para a nuvem (limite de 1 MB por nota). Tire fotos/áudios embutidos ou ative o armazenamento de arquivos nas configurações.'
+        ? 'A nota ficou grande demais para a nuvem (limite de 1 MB por nota). Tire fotos/áudios embutidos ou mova os arquivos para o seu Google Drive nas configurações.'
         : 'Não foi possível salvar na nuvem agora. O texto continua neste aparelho e será enviado quando der.';
       toast('⚠️ ' + msg);
     });
@@ -498,6 +498,7 @@ async function signOut() {
   try { sessionStorage.removeItem('cv-pin-unlocked'); } catch (e) {}
   Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
   Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
+  clearDriveCaches();
   showLogin();
 }
 function enterApp(user, mode) {
@@ -1417,7 +1418,7 @@ function renderEditor() {
   const ed = $('#note-editor');
   if (!keepTyping) {
     const html = decryptedCache[n.id] !== undefined ? decryptedCache[n.id] : (n.contentHtml || '');
-    if (ed.innerHTML !== html) ed.innerHTML = html;
+    if (ed.innerHTML !== html && cleanEditorHtml(ed) !== html) ed.innerHTML = html;
     renderRichBlocks(ed);
   }
   updateWordStats();
@@ -1471,6 +1472,7 @@ function renderNoteTags(n) {
 function renderRichBlocks(root) {
   if (!root) return;
   decorateCodeBlocks(root);
+  hydrateDriveFiles(root);
   root.querySelectorAll('.math-block[data-katex]').forEach((el) => {
     if (el.dataset.rendered) return;
     const tex = el.dataset.katex || el.textContent.replace(/\$/g, '');
@@ -1553,12 +1555,12 @@ async function saveOpenNote() {
       setSaveStatus('error');
       toast('⚠️ Esta nota ficou grande demais para a nuvem (' + Math.round(approxBytes / 1024) +
         ' KB; o limite é cerca de 1 MB por nota), provavelmente por foto ou áudio embutido. ' +
-        'O texto está guardado neste aparelho. Ative o armazenamento de arquivos (Configurações) ou tire o arquivo grande da nota.');
+        'O texto está guardado neste aparelho. Mova os arquivos embutidos para o seu Google Drive (Configurações) ou tire o arquivo grande da nota.');
       return;
     }
     if (state.mode === 'cloud' && approxBytes > 700000) {
       toast('Atenção: esta nota está grande (' + Math.round(approxBytes / 1024) +
-        ' KB) e perto do limite da nuvem. Fotos e áudios novos vão para o armazenamento de arquivos quando ele estiver ativo.');
+        ' KB) e perto do limite da nuvem. Fotos e áudios novos vão para a pasta Caderno Verde do seu Google Drive.');
     }
     recordVersion(n); // guarda a versão anterior antes de sobrescrever
     upsertNote(patch);
@@ -2321,23 +2323,25 @@ async function toggleAudioRecording(btn) {
       const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
       if (blob.size > 25 * 1024 * 1024) { toast('Áudio muito longo (limite de 25 MB por gravação). Grave em trechos menores.'); return; }
       const insertAudio = (src) => {
-        const ed = $('#note-editor');
-        ed.focus();
-        document.execCommand('insertHTML', false, '<p><audio controls src="' + src + '"></audio></p><p></p>');
-        scheduleSave();
+        insertHtmlInEditor('<p><audio controls src="' + src + '"></audio></p><p></p>');
       };
-      // Com Storage ativo, o áudio vai para a nuvem e a nota guarda o link.
+      captureDriveEditorRange();
       const ext = (mediaRecorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
-      const url = await uploadBlobToStorage(blob, 'audio-' + Date.now() + '.' + ext);
-      if (url) { insertAudio(url); toast('Áudio guardado na nuvem e inserido na nota.'); return; }
-      // Sem Storage, o áudio vai embutido: acima de ~600 KB não cabe na nota.
+      const ref = await tryStoreDriveFile(blob, 'audio-' + Date.now() + '.' + ext,
+        blob.type || mediaRecorder.mimeType, 'audio', 'Guardando áudio no seu Drive…');
+      if (ref) {
+        insertDriveMedia(ref, 'audio', 'Áudio gravado');
+        toast('Áudio guardado no seu Google Drive e inserido na nota.');
+        return;
+      }
+      // Sem Drive, o áudio vai embutido: acima de ~600 KB não cabe na nota.
       if (state.mode === 'cloud' && blob.size > 600 * 1024) {
-        toast('⚠️ Este áudio é grande demais para ficar dentro da nota na nuvem. ' +
-          'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) ou grave trechos mais curtos.');
+        toast('⚠️ Este áudio é grande demais para ficar dentro da nota na nuvem.' + driveFallbackNote() +
+          ' ele não foi inserido. Conecte ao Google Drive ou grave trechos mais curtos.');
         return;
       }
       const reader = new FileReader();
-      reader.onload = () => { insertAudio(reader.result); toast('Áudio inserido na nota.'); };
+      reader.onload = () => { insertAudio(reader.result); toast(driveFallbackNote() + ' o áudio pequeno ficou dentro da própria nota.'); };
       reader.readAsDataURL(blob);
     };
     mediaRecorder.start();
@@ -2653,7 +2657,7 @@ function bindEvents() {
     const edEl = $('#note-editor'); syncCheckboxAttrs(edEl);
     exportMarkdown({ ...n, contentHtml: cleanEditorHtml(edEl) });
   });
-  $('#btn-export-pdf').addEventListener('click', () => { saveOpenNote(); preparePrint(); window.print(); });
+  $('#btn-export-pdf').addEventListener('click', async () => { await saveOpenNote(); await preparePrint(); window.print(); });
   $('#btn-trash').addEventListener('click', () => { const n = currentNote(); if (n) trashNote(n); });
   $('#btn-restore').addEventListener('click', () => { const n = currentNote(); if (n) restoreNote(n); });
   $('#btn-delete-forever').addEventListener('click', () => { const n = currentNote(); if (n) deleteForever(n); });
@@ -3098,6 +3102,16 @@ function cleanEditorHtml(ed) {
     if (tex) el.textContent = '$$' + tex + '$$';
     el.removeAttribute('data-rendered');
   });
+  // Arquivo do Drive: salva só a referência privada, nunca a cópia temporária
+  // (object URL) usada para mostrar a imagem/áudio neste aparelho.
+  clone.querySelectorAll('img[data-drive-id], audio[data-drive-id]').forEach((el) => {
+    el.removeAttribute('src');
+    el.removeAttribute('data-drive-loaded');
+    el.classList.remove('drive-loading', 'drive-error');
+  });
+  clone.querySelectorAll('.attachment[data-drive-id] a').forEach((link) => {
+    link.setAttribute('href', '#');
+  });
   return clone.innerHTML;
 }
 
@@ -3160,13 +3174,17 @@ function sanitizeHtml(html) {
         const keep =
           (tag === 'A' && name === 'href' && /^(https?:|mailto:|#nv-note:|data:(application|text)\/)/i.test(attr.value)) ||
           (tag === 'A' && (name === 'data-note-id' || name === 'class' || name === 'download')) ||
+          (['IMG', 'AUDIO', 'A', 'P'].includes(tag) &&
+            ['data-drive-id', 'data-drive-name', 'data-drive-size', 'data-drive-type', 'data-drive-kind'].includes(name) &&
+            (name !== 'data-drive-id' || /^[A-Za-z0-9_-]{10,}$/.test(attr.value))) ||
+          (tag === 'P' && name === 'contenteditable' && attr.value === 'false') ||
           (tag === 'IMG' && name === 'src' && /^(data:image\/|https?:)/i.test(attr.value)) ||
           (tag === 'IMG' && name === 'alt') ||
           ((tag === 'AUDIO' || tag === 'VIDEO') && name === 'src' && /^(data:(audio|video)\/|https?:)/i.test(attr.value)) ||
           ((tag === 'AUDIO' || tag === 'VIDEO') && name === 'controls') ||
           (tag === 'INPUT' && (name === 'type' || name === 'checked')) ||
           ((tag === 'TD' || tag === 'TH') && (name === 'colspan' || name === 'rowspan') && /^\d{1,2}$/.test(attr.value)) ||
-          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid|attachment|drawing)/.test(attr.value)) ||
+          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid|attachment|drawing|drive-file|drive-attachment|attachment-open)/.test(attr.value)) ||
           (tag === 'DIV' && name === 'data-katex');
         if (!keep) child.removeAttribute(attr.name);
       });
@@ -3178,17 +3196,14 @@ function sanitizeHtml(html) {
   return div.innerHTML;
 }
 function insertImageHtml(src) {
-  const ed = $('#note-editor');
-  ed.focus();
-  document.execCommand('insertHTML', false, '<p><img src="' + src + '" alt=""></p><p></p>');
-  scheduleSave();
+  insertHtmlInEditor('<p><img src="' + src + '" alt=""></p><p></p>');
 }
 function insertImageDataUrl(dataUrl) {
-  // Sem armazenamento de arquivos, a imagem vai embutida na nota: se for
+  // Sem Google Drive disponível, a imagem vai embutida na nota: se for
   // grande demais para a nuvem, bloqueia com explicação (nunca em silêncio).
   if (state.mode === 'cloud' && dataUrl.length > 800000) {
-    toast('⚠️ Esta imagem é grande demais para ficar dentro da nota na nuvem. ' +
-      'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) ou use uma imagem menor.');
+    toast('⚠️ Esta imagem é grande demais para ficar dentro da nota na nuvem.' + driveFallbackNote() +
+      ' ela não foi inserida. Conecte ao Google Drive ou use uma imagem menor.');
     return;
   }
   insertImageHtml(dataUrl);
@@ -3204,11 +3219,15 @@ function insertImageFile(file) {
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      // Com Storage ativo: a foto vai para a nuvem e a nota guarda só o link.
-      const url = await uploadBlobToStorage(
-        await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82)),
-        'foto-' + Date.now() + '.jpg');
-      if (url) { insertImageHtml(url); toast('Foto guardada na nuvem e inserida na nota.'); return; }
+      captureDriveEditorRange();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      const ref = await tryStoreDriveFile(blob, 'foto-' + Date.now() + '.jpg', 'image/jpeg', 'imagem',
+        'Guardando foto no seu Drive…');
+      if (ref) {
+        insertDriveMedia(ref, 'imagem', 'Foto');
+        toast('Foto guardada no seu Google Drive e inserida na nota.');
+        return;
+      }
       insertImageDataUrl(canvas.toDataURL('image/jpeg', 0.82));
     };
     img.src = reader.result;
@@ -3915,6 +3934,7 @@ function renderSlide() {
   if (!slide) return;
   $('#slides-body').innerHTML = '<h1>' + esc(slide.title) + '</h1><div class="slide-content">' + slide.html + '</div>';
   $('#slides-count').textContent = 'Slide ' + (slidesState.index + 1) + ' de ' + slidesState.slides.length;
+  hydrateDriveFiles($('#slides-body'));
 }
 function moveSlide(delta) {
   slidesState.index = Math.max(0, Math.min(slidesState.slides.length - 1, slidesState.index + delta));
@@ -4020,6 +4040,7 @@ function openCompareModal() {
     wrap.querySelector('#m-compare-title').textContent = other.title || 'Sem título';
     wrap.querySelector('#m-compare-body').innerHTML = other.isLocked
       ? '<p class="muted">🔒 Nota protegida por senha.</p>' : sanitizeHtml(other.contentHtml || '');
+    hydrateDriveFiles(wrap);
   };
   wrap.querySelector('#m-compare-select').addEventListener('change', draw);
   draw();
@@ -4050,13 +4071,14 @@ async function exportNotesZip(notes, fileName) {
     await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
     const zip = new window.JSZip();
     const used = {};
-    usable.forEach((n) => {
+    for (const n of usable) {
       let name = noteFileName(n, '.md');
       if (used[name]) name = name.replace(/\.md$/, '') + '-' + n.id.slice(0, 4) + '.md';
       used[name] = 1;
       zip.file(name, '# ' + (n.title || 'Sem título') + '\n\n' + htmlToMarkdown(n.contentHtml));
-      zip.file(name.replace(/\.md$/, '.html'), styledNoteHtml(n, sanitizeHtml(n.contentHtml || '')));
-    });
+      const resolved = await resolveDriveHtml(n.contentHtml || '');
+      zip.file(name.replace(/\.md$/, '.html'), styledNoteHtml(n, sanitizeHtml(resolved)));
+    }
     const blob = await zip.generateAsync({ type: 'blob' });
     downloadFile(fileName, blob, 'application/zip');
     toast('ZIP baixado com ' + usable.length + ' nota(s).');
@@ -4070,7 +4092,8 @@ async function exportNotePng() {
     await loadScript('https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js');
     const holder = document.createElement('div');
     holder.className = 'png-export';
-    holder.innerHTML = '<h1>' + esc(n.title || 'Sem título') + '</h1>' + cleanEditorHtml($('#note-editor'));
+    holder.innerHTML = '<h1>' + esc(n.title || 'Sem título') + '</h1>' +
+      await resolveDriveHtml(cleanEditorHtml($('#note-editor')));
     document.body.appendChild(holder);
     const canvas = await window.html2canvas(holder, { backgroundColor: '#fffdf8', scale: 2 });
     holder.remove();
@@ -4087,12 +4110,13 @@ function openExportMenu() {
   const wrap = document.createElement('div');
   const actions = [
     ['⬇ Markdown (.md)', () => exportMarkdown({ ...n, contentHtml: html })],
-    ['🌐 HTML estilizado (.html)', () => {
-      downloadFile(noteFileName(n, '.html'), styledNoteHtml(n, sanitizeHtml(html)), 'text/html;charset=utf-8');
+    ['🌐 HTML estilizado (.html)', async () => {
+      const resolved = await resolveDriveHtml(html);
+      downloadFile(noteFileName(n, '.html'), styledNoteHtml(n, sanitizeHtml(resolved)), 'text/html;charset=utf-8');
       toast('HTML da nota baixado.');
     }],
     ['🖼 Imagem PNG da nota', () => exportNotePng()],
-    ['🖨️ PDF / Imprimir', () => { preparePrint(); window.print(); }],
+    ['🖨️ PDF / Imprimir', async () => { await preparePrint(); window.print(); }],
     ['✉️ Enviar nota por e-mail', () => {
       const subject = encodeURIComponent(n.title || 'Nota do Caderno Verde');
       const fullText = plainTextOf(html);
@@ -4104,8 +4128,9 @@ function openExportMenu() {
     }],
     ['📋 Copiar com formatação', async () => {
       try {
+        const resolved = await resolveDriveHtml(html);
         await navigator.clipboard.write([new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/html': new Blob([resolved], { type: 'text/html' }),
           'text/plain': new Blob([plainTextOf(html)], { type: 'text/plain' })
         })]);
         toast('Nota copiada com formatação.');
@@ -4339,7 +4364,7 @@ function renderPersonalTemplates(grid) {
 }
 
 /* ---------------- impressão com opções ---------------- */
-function preparePrint() {
+async function preparePrint() {
   const n = currentNote();
   const head = $('#print-header');
   // O cabeçalho precisa morar dentro do painel do editor para aparecer na
@@ -4352,6 +4377,9 @@ function preparePrint() {
       (prefs.printTags && n.tags && n.tags.length ? '<p>' + n.tags.map((t) => '#' + esc(t)).join(' ') + '</p>' : '');
   }
   document.body.classList.toggle('print-hide-done', !!prefs.printHideDone);
+  // Imagens/áudios do Drive já abertos neste aparelho entram na impressão;
+  // os que não der para carregar ficam como aviso claro na própria nota.
+  await hydrateDriveFiles($('#note-editor'));
 }
 
 /* ---------------- guia de atalhos ---------------- */
@@ -4785,37 +4813,636 @@ function initExtras() {
  * de verdade, subcadernos, tarefas juntas e o restante da lista.
  * ===================================================================== */
 
-/* ---------------- Firebase Storage: foto, áudio e anexo ----------------
- * Com o Storage ativo, arquivos vão para users/{uid}/files/... e a nota
- * guarda só o link. Sem Storage (ainda não ativado pelo dono), devolve
- * null e quem chamou usa o comportamento embutido com avisos claros. */
-let storage = null;
-function initStorage() {
-  if (storage) return storage;
-  try {
-    if (FIREBASE_READY && typeof firebase !== 'undefined' && firebase.storage) {
-      storage = firebase.storage();
-    }
-  } catch (e) { storage = null; }
-  return storage;
+/* ---------------- Google Drive: foto, áudio, desenho e anexo ----------------
+ * Os arquivos ficam privados na pasta "Caderno Verde" do Drive do dono.
+ * A nota guarda somente a referência (id/nome/tamanho/tipo), nunca um link
+ * público. Sem autorização, sem internet ou no modo local, quem chamou usa
+ * o comportamento embutido antigo, com os avisos de tamanho já existentes. */
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_FOLDER_NAME = 'Caderno Verde';
+const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
+const DRIVE_AUTH_KEY = 'caderno-verde-drive-authorized-v1:';
+const DRIVE_FOLDER_KEY = 'caderno-verde-drive-folder-v1:';
+let driveAccessToken = '';
+let driveTokenExpiresAt = 0;
+let driveAuthPromise = null;
+let driveFolderId = '';
+let driveFolderPromise = null;
+let driveProgressTimer = null;
+let driveSavedRange = null;
+const driveObjectUrls = new Map();
+const driveBlobPromises = new Map();
+
+function driveError(code, message) {
+  const e = new Error(message || code);
+  e.code = code;
+  return e;
 }
-function storageReady() {
-  return state.mode === 'cloud' && !!state.user && !!initStorage();
+function driveSafeFileName(name, fallback) {
+  const clean = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().slice(0, 120);
+  return clean || fallback || 'arquivo';
 }
-async function uploadBlobToStorage(blob, fileName) {
-  if (!blob || !storageReady()) return null;
+function driveRefAttrs(ref) {
+  return ' data-drive-id="' + esc(ref.id) + '"' +
+    ' data-drive-name="' + esc(ref.name || 'arquivo') + '"' +
+    ' data-drive-size="' + esc(String(ref.size || 0)) + '"' +
+    ' data-drive-type="' + esc(ref.type || 'application/octet-stream') + '"' +
+    ' data-drive-kind="' + esc(ref.kind || 'arquivo') + '"';
+}
+function driveMediaHtml(ref, kind, alt, extraClass) {
+  const classes = ('drive-file ' + (extraClass || '')).trim();
+  if (kind === 'audio') {
+    return '<p><audio controls preload="metadata" class="' + classes + '"' + driveRefAttrs(ref) +
+      ' aria-label="' + esc(alt || ref.name || 'Áudio guardado no Google Drive') + '"></audio></p><p></p>';
+  }
+  return '<p><img class="' + classes + '"' + driveRefAttrs(ref) +
+    ' alt="' + esc(alt || ref.name || 'Imagem guardada no Google Drive') + '"></p><p></p>';
+}
+function driveAttachmentHtml(ref) {
+  return '<p class="attachment drive-attachment"' + driveRefAttrs(ref) + ' contenteditable="false">' +
+    '<span aria-hidden="true">📎</span>' +
+    '<a href="#" class="attachment-open" data-drive-id="' + esc(ref.id) + '" download="' +
+      esc(ref.name || 'arquivo') + '">' + esc(ref.name || 'arquivo') + '</a>' +
+    '<span class="att-size">' + esc(fmtBytes(ref.size || 0)) + '</span>' +
+    '<span class="att-drive-note">no seu Google Drive</span></p><p></p>';
+}
+function driveCacheKey(id) {
+  return 'https://caderno-verde.local/drive/' + encodeURIComponent(id);
+}
+function dataUrlToBlob(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
+  if (!m) throw driveError('drive-data-url', 'Arquivo embutido inválido.');
+  const type = m[1] || 'application/octet-stream';
+  if (m[2]) return new Blob([base64ToBytes(m[3])], { type: type });
+  return new Blob([decodeURIComponent(m[3])], { type: type });
+}
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('Não foi possível ler o arquivo.'));
+    reader.readAsDataURL(blob);
+  });
+}
+function driveAuthorizedBefore() {
+  if (!state.user || !state.user.uid) return false;
+  try { return localStorage.getItem(DRIVE_AUTH_KEY + state.user.uid) === '1'; } catch (e) { return false; }
+}
+function driveTokenValid() {
+  return !!driveAccessToken && Date.now() < driveTokenExpiresAt;
+}
+function clearDriveToken() {
+  driveAccessToken = '';
+  driveTokenExpiresAt = 0;
+}
+async function getDriveAccessToken(options) {
+  const opts = options || {};
+  if (driveTokenValid()) return driveAccessToken;
+  if (driveAuthPromise) return driveAuthPromise;
+  if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
+    throw driveError('drive-login', 'Entre com o Google para guardar arquivos no seu Drive.');
+  }
+  if (!navigator.onLine) {
+    throw driveError('drive-offline', 'Sem internet para falar com o Google Drive.');
+  }
+  if (!driveAuthorizedBefore() && opts.explain !== false) {
+    const ok = confirm(
+      'Conectar ao seu Google Drive?\n\n' +
+      'Fotos, áudios, desenhos e anexos ficam numa pasta chamada “Caderno Verde” no seu Drive. ' +
+      'Eles contam nos seus 15 GB gratuitos e continuam privados: a nota guarda só a referência, sem link público.\n\n' +
+      'O Google vai pedir permissão. O Caderno Verde só enxerga os arquivos que ele mesmo cria. Continuar?');
+    if (!ok) throw driveError('drive-declined', 'Acesso ao Google Drive não autorizado.');
+  }
+  driveAuthPromise = (async () => {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.addScope(DRIVE_SCOPE);
+    const cred = await auth.currentUser.reauthenticateWithPopup(provider);
+    const token = cred && cred.credential && cred.credential.accessToken;
+    if (!token) throw driveError('drive-no-token', 'O Google não devolveu a permissão do Drive.');
+    driveAccessToken = token;
+    // Tokens do Google duram cerca de 1 hora; renovamos um pouco antes.
+    driveTokenExpiresAt = Date.now() + 55 * 60 * 1000;
+    try { localStorage.setItem(DRIVE_AUTH_KEY + state.user.uid, '1'); } catch (e) {}
+    return token;
+  })();
   try {
-    const safeName = String(fileName || 'arquivo').replace(/[^\w.\-]+/g, '-').slice(0, 80);
-    const ref = storage.ref('users/' + state.user.uid + '/files/' + Date.now() + '-' + safeName);
-    const snap = await Promise.race([
-      ref.put(blob),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('tempo esgotado')), 60000))
-    ]);
-    return await snap.ref.getDownloadURL();
+    return await driveAuthPromise;
   } catch (e) {
-    console.warn('Storage indisponível (talvez ainda não ativado):', e && e.code ? e.code : e);
+    clearDriveToken();
+    if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) {
+      throw driveError('drive-declined', 'Acesso ao Google Drive cancelado.');
+    }
+    throw e;
+  } finally {
+    driveAuthPromise = null;
+  }
+}
+async function driveFetch(url, options, fetchOptions) {
+  const opts = fetchOptions || {};
+  const makeRequest = async () => {
+    const token = await getDriveAccessToken({ explain: opts.explain });
+    const headers = Object.assign({}, (options && options.headers) || {}, {
+      Authorization: 'Bearer ' + token
+    });
+    return fetch(url, Object.assign({}, options || {}, { headers: headers }));
+  };
+  let response = await makeRequest();
+  if (response.status === 401 && opts.retry !== false) {
+    // Token vencido/revogado no meio do uso: renova uma vez e tenta de novo.
+    clearDriveToken();
+    response = await makeRequest();
+  }
+  return response;
+}
+async function ensureDriveFolder(options) {
+  const opts = options || {};
+  if (driveFolderId) return driveFolderId;
+  if (state.user && state.user.uid) {
+    try {
+      const saved = localStorage.getItem(DRIVE_FOLDER_KEY + state.user.uid);
+      if (saved) { driveFolderId = saved; return saved; }
+    } catch (e) {}
+  }
+  if (driveFolderPromise) return driveFolderPromise;
+  driveFolderPromise = (async () => {
+    const query = "name = '" + DRIVE_FOLDER_NAME + "' and " +
+      "mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+    const listUrl = 'https://www.googleapis.com/drive/v3/files?' +
+      'q=' + encodeURIComponent(query) + '&spaces=drive&pageSize=10&fields=' +
+      encodeURIComponent('files(id,name,createdTime)');
+    const listResponse = await driveFetch(listUrl, { method: 'GET' }, opts);
+    if (!listResponse.ok) {
+      throw driveError('drive-folder', 'Não foi possível procurar a pasta do Caderno Verde no Drive (' + listResponse.status + ').');
+    }
+    const list = await listResponse.json();
+    let folder = list && Array.isArray(list.files) ? list.files[0] : null;
+    if (!folder) {
+      const createResponse = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({
+          name: DRIVE_FOLDER_NAME,
+          mimeType: 'application/vnd.google-apps.folder',
+          appProperties: { cadernoVerde: 'arquivos' }
+        })
+      }, opts);
+      if (!createResponse.ok) {
+        throw driveError('drive-folder', 'Não foi possível criar a pasta “Caderno Verde” no Drive (' + createResponse.status + ').');
+      }
+      folder = await createResponse.json();
+    }
+    driveFolderId = folder.id;
+    try { localStorage.setItem(DRIVE_FOLDER_KEY + state.user.uid, driveFolderId); } catch (e) {}
+    return driveFolderId;
+  })();
+  try {
+    return await driveFolderPromise;
+  } finally {
+    driveFolderPromise = null;
+  }
+}
+function forgetDriveFolder() {
+  driveFolderId = '';
+  if (state.user && state.user.uid) {
+    try { localStorage.removeItem(DRIVE_FOLDER_KEY + state.user.uid); } catch (e) {}
+  }
+}
+function showDriveProgress(label, percent) {
+  let box = $('#drive-progress');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'drive-progress';
+    box.className = 'drive-progress hidden';
+    box.setAttribute('role', 'status');
+    box.innerHTML = '<span class="drive-progress-label"></span>' +
+      '<span class="drive-progress-track"><span class="drive-progress-bar"></span></span>' +
+      '<span class="drive-progress-pct"></span>';
+    document.body.appendChild(box);
+  }
+  clearTimeout(driveProgressTimer);
+  box.classList.remove('hidden');
+  box.querySelector('.drive-progress-label').textContent = label;
+  const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  box.querySelector('.drive-progress-bar').style.width = pct + '%';
+  box.querySelector('.drive-progress-pct').textContent = pct + '%';
+}
+function hideDriveProgress() {
+  const box = $('#drive-progress');
+  if (!box) return;
+  clearTimeout(driveProgressTimer);
+  driveProgressTimer = setTimeout(() => box.classList.add('hidden'), 700);
+}
+async function putDriveCache(id, blob) {
+  if (!id || !blob || blob.size > 25 * 1024 * 1024 || !('caches' in window)) return;
+  try {
+    const cache = await caches.open(DRIVE_CACHE_NAME);
+    await cache.put(driveCacheKey(id), new Response(blob, {
+      headers: {
+        'Content-Type': blob.type || 'application/octet-stream',
+        'X-Caderno-Verde-Size': String(blob.size)
+      }
+    }));
+  } catch (e) {
+    console.warn('Não foi possível guardar cópia offline do arquivo do Drive:', e);
+  }
+}
+async function getDriveCache(id) {
+  if (!id || !('caches' in window)) return null;
+  try {
+    const cache = await caches.open(DRIVE_CACHE_NAME);
+    const response = await cache.match(driveCacheKey(id));
+    return response ? await response.blob() : null;
+  } catch (e) {
     return null;
   }
+}
+async function clearDriveCaches() {
+  driveObjectUrls.forEach((url) => { try { URL.revokeObjectURL(url); } catch (e) {} });
+  driveObjectUrls.clear();
+  driveBlobPromises.clear();
+  clearDriveToken();
+  driveFolderId = '';
+  if ('caches' in window) {
+    try { await caches.delete(DRIVE_CACHE_NAME); } catch (e) {}
+  }
+}
+async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress) {
+  if (!blob) throw driveError('drive-empty', 'Arquivo vazio.');
+  const name = driveSafeFileName(fileName, 'arquivo');
+  const type = mimeType || blob.type || 'application/octet-stream';
+  let folderId = await ensureDriveFolder();
+  const startUpload = async () => {
+    const response = await driveFetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': type,
+          'X-Upload-Content-Length': String(blob.size)
+        },
+        body: JSON.stringify({
+          name: name,
+          mimeType: type,
+          parents: [folderId],
+          appProperties: { cadernoVerde: '1', kind: String(kind || 'arquivo') }
+        })
+      });
+    return response;
+  };
+  let startResponse = await startUpload();
+  if (startResponse.status === 404) {
+    // A pasta guardada pode ter sido apagada no Drive: procura/cria outra.
+    forgetDriveFolder();
+    folderId = await ensureDriveFolder();
+    startResponse = await startUpload();
+  }
+  if (!startResponse.ok) {
+    throw driveError('drive-upload-start',
+      'O Google Drive recusou o envio (' + startResponse.status + '). Confira o espaço livre e tente de novo.');
+  }
+  const sessionUrl = startResponse.headers.get('Location');
+  if (!sessionUrl) throw driveError('drive-upload-start', 'O Google Drive não abriu o envio do arquivo.');
+  const uploaded = await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', sessionUrl, true);
+    xhr.setRequestHeader('Content-Type', type);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText || '{}')); }
+        catch (e) { reject(driveError('drive-upload', 'O Drive respondeu de um jeito inesperado ao guardar o arquivo.')); }
+      } else if (xhr.status === 401 || xhr.status === 403) {
+        clearDriveToken();
+        reject(driveError('drive-auth-expired', 'A permissão do Drive venceu. Reconecte e tente de novo.'));
+      } else {
+        reject(driveError('drive-upload', 'Não foi possível guardar o arquivo no Drive (' + xhr.status + ').'));
+      }
+    };
+    xhr.onerror = () => reject(driveError('drive-offline', 'A conexão caiu durante o envio para o Drive.'));
+    xhr.ontimeout = () => reject(driveError('drive-timeout', 'O envio para o Drive demorou demais.'));
+    xhr.timeout = 10 * 60 * 1000;
+    xhr.send(blob);
+  });
+  if (!uploaded.id) throw driveError('drive-upload', 'O Drive não confirmou o arquivo guardado.');
+  const ref = {
+    id: uploaded.id,
+    name: uploaded.name || name,
+    size: Number(uploaded.size || blob.size),
+    type: uploaded.mimeType || type,
+    kind: kind || 'arquivo'
+  };
+  driveBlobPromises.set(ref.id, Promise.resolve(blob));
+  putDriveCache(ref.id, blob);
+  return ref;
+}
+/* Tenta guardar no Drive; devolve null quando não der, para quem chamou
+ * usar a reserva embutida. Nunca esconde o motivo: guarda em lastDriveError. */
+let lastDriveError = null;
+async function tryStoreDriveFile(blob, fileName, mimeType, kind, label) {
+  lastDriveError = null;
+  if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
+    lastDriveError = driveError('drive-login', 'Entre com o Google para guardar arquivos no seu Drive.');
+    return null;
+  }
+  const shownLabel = label || ('Guardando ' + driveSafeFileName(fileName, 'arquivo') + ' no seu Drive…');
+  try {
+    showDriveProgress(shownLabel, 0);
+    const ref = await uploadBlobToDrive(blob, fileName, mimeType, kind, (pct) => {
+      showDriveProgress(shownLabel, pct);
+    });
+    showDriveProgress('Guardado no seu Google Drive ✓', 100);
+    return ref;
+  } catch (e) {
+    lastDriveError = e;
+    console.warn('Não foi possível guardar no Google Drive:', e);
+    return null;
+  } finally {
+    hideDriveProgress();
+  }
+}
+function driveFallbackNote() {
+  if (!lastDriveError) return '';
+  if (lastDriveError.code === 'drive-declined') return ' Como o acesso ao Drive não foi autorizado,';
+  if (lastDriveError.code === 'drive-offline') return ' Sem internet para o Drive,';
+  if (lastDriveError.code === 'drive-login') return ' Sem login do Google,';
+  return ' Não deu para guardar no Drive agora, então';
+}
+async function downloadDriveBlob(id, options) {
+  const opts = options || {};
+  if (!driveTokenValid() && !opts.interactive) {
+    throw driveError('drive-auth-needed', 'Conecte ao Google Drive para carregar este arquivo.');
+  }
+  const response = await driveFetch(
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media',
+    { method: 'GET' },
+    { explain: opts.explain });
+  if (response.status === 404) {
+    throw driveError('drive-not-found', 'Este arquivo não foi encontrado na pasta “Caderno Verde” do seu Drive.');
+  }
+  if (!response.ok) {
+    throw driveError('drive-download', 'Não foi possível baixar o arquivo do Drive (' + response.status + ').');
+  }
+  return response.blob();
+}
+function getDriveBlob(id, options) {
+  const opts = options || {};
+  if (!opts.forceNetwork && driveBlobPromises.has(id)) return driveBlobPromises.get(id);
+  const promise = (async () => {
+    if (!opts.forceNetwork) {
+      const cached = await getDriveCache(id);
+      if (cached) return cached;
+    }
+    const blob = await downloadDriveBlob(id, opts);
+    putDriveCache(id, blob);
+    return blob;
+  })();
+  driveBlobPromises.set(id, promise);
+  promise.catch(() => {
+    if (driveBlobPromises.get(id) === promise) driveBlobPromises.delete(id);
+  });
+  return promise;
+}
+async function getDriveObjectUrl(id, options) {
+  if (driveObjectUrls.has(id)) return driveObjectUrls.get(id);
+  const blob = await getDriveBlob(id, options);
+  const url = URL.createObjectURL(blob);
+  driveObjectUrls.set(id, url);
+  return url;
+}
+function driveElementRef(el) {
+  return {
+    id: el.dataset.driveId || '',
+    name: el.dataset.driveName || 'arquivo',
+    size: Number(el.dataset.driveSize || 0),
+    type: el.dataset.driveType || 'application/octet-stream',
+    kind: el.dataset.driveKind || 'arquivo'
+  };
+}
+function driveStatusFor(el) {
+  const id = el.dataset.driveId || '';
+  let status = el.nextElementSibling;
+  if (!status || !status.classList || !status.classList.contains('drive-file-status') ||
+      status.dataset.forDriveId !== id) {
+    status = document.createElement('span');
+    status.className = 'drive-file-status no-save';
+    status.dataset.forDriveId = id;
+    status.contentEditable = 'false';
+    el.insertAdjacentElement('afterend', status);
+  }
+  return status;
+}
+function setDriveStatus(el, message, actionLabel, actionFn) {
+  const status = driveStatusFor(el);
+  status.innerHTML = '';
+  const text = document.createElement('span');
+  text.textContent = message;
+  status.appendChild(text);
+  if (actionLabel && actionFn) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-ghost btn-small drive-retry';
+    button.textContent = actionLabel;
+    button.addEventListener('click', actionFn);
+    status.appendChild(button);
+  }
+  return status;
+}
+function clearDriveStatus(el) {
+  const status = el.nextElementSibling;
+  if (status && status.classList && status.classList.contains('drive-file-status') &&
+      status.dataset.forDriveId === (el.dataset.driveId || '')) {
+    status.remove();
+  }
+}
+function decorateDriveAttachment(el, root) {
+  if (!root || root.id !== 'note-editor') return;
+  if (el.querySelector('.drive-remove-attachment')) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-small drive-remove-attachment no-save';
+  button.textContent = 'Remover da nota';
+  button.title = 'Tira o anexo desta nota. O arquivo continua na pasta “Caderno Verde” do seu Drive.';
+  el.appendChild(button);
+}
+async function hydrateDriveFiles(root, options) {
+  if (!root) return;
+  const opts = options || {};
+  const elements = Array.from(root.querySelectorAll(
+    'img[data-drive-id], audio[data-drive-id], .attachment[data-drive-id]'));
+  await Promise.all(elements.map(async (el) => {
+    const ref = driveElementRef(el);
+    if (!ref.id) return;
+    if (el.classList.contains('attachment')) {
+      decorateDriveAttachment(el, root);
+      return;
+    }
+    if (el.dataset.driveLoaded === '1' && /^blob:/.test(el.getAttribute('src') || '')) {
+      clearDriveStatus(el);
+      return;
+    }
+    el.classList.add('drive-loading');
+    el.classList.remove('drive-error');
+    setDriveStatus(el, ref.kind === 'audio'
+      ? '🎧 Carregando áudio do seu Google Drive…'
+      : '🖼 Carregando imagem do seu Google Drive…');
+    try {
+      const url = await getDriveObjectUrl(ref.id, { interactive: !!opts.interactive });
+      if (!el.isConnected && root !== document) {
+        // A nota pode ter trocado durante o download; a cópia fica no cache.
+      }
+      el.src = url;
+      el.dataset.driveLoaded = '1';
+      el.classList.remove('drive-loading', 'drive-error');
+      clearDriveStatus(el);
+    } catch (e) {
+      el.classList.remove('drive-loading');
+      el.classList.add('drive-error');
+      const needsAuth = e && e.code === 'drive-auth-needed';
+      const message = needsAuth
+        ? '☁️ Este arquivo está guardado no seu Google Drive. Conecte para ver aqui.'
+        : e && e.code === 'drive-not-found'
+          ? '⚠️ Arquivo não encontrado na pasta “Caderno Verde” do seu Drive.'
+          : !navigator.onLine
+            ? '📴 Sem internet para baixar este arquivo do Drive. Depois de aberto uma vez neste aparelho, ele abre offline.'
+            : '⚠️ Não foi possível carregar este arquivo do Drive agora.';
+      setDriveStatus(el, message, needsAuth ? 'Conectar ao Drive' : 'Tentar de novo', async () => {
+        try {
+          await getDriveAccessToken();
+          await hydrateDriveFiles(root, { interactive: true });
+        } catch (err) {
+          toast(err && err.code === 'drive-declined'
+            ? 'Acesso ao Drive não autorizado. O arquivo continua guardado lá.'
+            : 'Não foi possível conectar ao Drive agora. Tente de novo conectado à internet.');
+        }
+      });
+    }
+  }));
+}
+function captureDriveEditorRange() {
+  const ed = $('#note-editor');
+  const selection = window.getSelection();
+  if (ed && selection && selection.rangeCount && ed.contains(selection.anchorNode)) {
+    driveSavedRange = selection.getRangeAt(0).cloneRange();
+  }
+}
+function insertHtmlInEditor(html) {
+  const ed = $('#note-editor');
+  if (!ed) return;
+  ed.focus();
+  if (driveSavedRange) {
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(driveSavedRange);
+  }
+  document.execCommand('insertHTML', false, html);
+  captureDriveEditorRange();
+  scheduleSave();
+}
+function insertDriveMedia(ref, kind, alt, extraClass) {
+  insertHtmlInEditor(driveMediaHtml(ref, kind, alt, extraClass));
+  hydrateDriveFiles($('#note-editor'));
+}
+async function openDriveAttachment(el) {
+  const ref = driveElementRef(el);
+  if (!ref.id) return;
+  try {
+    showDriveProgress('Baixando ' + ref.name + ' do seu Drive…', 15);
+    const blob = await getDriveBlob(ref.id, { interactive: true });
+    showDriveProgress('Arquivo pronto ✓', 100);
+    downloadFile(ref.name, blob, ref.type || blob.type);
+    toast('Anexo baixado do seu Google Drive: ' + ref.name);
+  } catch (e) {
+    toast(e && e.code === 'drive-declined'
+      ? 'Acesso ao Drive não autorizado. O anexo continua guardado lá.'
+      : 'Não foi possível baixar este anexo do Drive agora. Confira a internet e tente de novo.');
+  } finally {
+    hideDriveProgress();
+  }
+}
+function removeDriveAttachment(el) {
+  const ref = driveElementRef(el);
+  if (!confirm('Tirar “' + ref.name + '” desta nota?\n\nO arquivo continua guardado na pasta “Caderno Verde” do seu Google Drive; só sai da nota.')) return;
+  el.remove();
+  scheduleSave();
+  toast('Anexo removido da nota. O arquivo continua no seu Google Drive.');
+}
+async function resolveDriveHtml(html, options) {
+  const opts = options || {};
+  const div = document.createElement('div');
+  div.innerHTML = html || '';
+  div.querySelectorAll('.no-save').forEach((el) => el.remove());
+  const driveRefs = Array.from(div.querySelectorAll('[data-drive-id]'));
+  if (driveRefs.length && !driveTokenValid() && navigator.onLine &&
+      state.mode === 'cloud' && auth && auth.currentUser && opts.interactive !== false) {
+    let missingFromCache = false;
+    for (const el of driveRefs) {
+      const id = el.dataset.driveId;
+      if (id && !driveObjectUrls.has(id) && !(await getDriveCache(id))) {
+        missingFromCache = true;
+        break;
+      }
+    }
+    if (missingFromCache) {
+      try { await getDriveAccessToken(); } catch (e) { /* exporta com marcador claro */ }
+    }
+  }
+  const media = Array.from(div.querySelectorAll('img[data-drive-id], audio[data-drive-id]'));
+  for (const el of media) {
+    const ref = driveElementRef(el);
+    const isAudio = el.tagName === 'AUDIO';
+    if (isAudio && !opts.embedAudio) {
+      const marker = document.createElement('p');
+      marker.textContent = '🎧 [Áudio guardado no Google Drive: ' + ref.name + ']';
+      el.replaceWith(marker);
+      continue;
+    }
+    try {
+      const blob = await getDriveBlob(ref.id, { interactive: false });
+      el.src = await blobToDataUrl(blob);
+      ['data-drive-id', 'data-drive-name', 'data-drive-size', 'data-drive-type', 'data-drive-kind', 'data-drive-loaded']
+        .forEach((attr) => el.removeAttribute(attr));
+      el.classList.remove('drive-file', 'drive-loading', 'drive-error');
+    } catch (e) {
+      const marker = document.createElement('p');
+      marker.textContent = (isAudio ? '🎧 [Áudio guardado no Google Drive: ' : '🖼 [Imagem guardada no Google Drive: ') +
+        ref.name + ' — não foi possível carregar para esta exportação]';
+      el.replaceWith(marker);
+    }
+  }
+  for (const el of Array.from(div.querySelectorAll('.attachment[data-drive-id]'))) {
+    const ref = driveElementRef(el);
+    const link = el.querySelector('a');
+    let embedded = false;
+    if (opts.embedAttachments && link) {
+      try {
+        const blob = await getDriveBlob(ref.id, { interactive: false });
+        link.setAttribute('href', await blobToDataUrl(blob));
+        link.setAttribute('download', ref.name);
+        embedded = true;
+      } catch (e) { /* marcador abaixo */ }
+    }
+    if (link) {
+      if (!embedded) link.removeAttribute('href');
+      link.removeAttribute('data-drive-id');
+      link.classList.remove('attachment-open');
+    }
+    ['data-drive-id', 'data-drive-name', 'data-drive-size', 'data-drive-type', 'data-drive-kind']
+      .forEach((attr) => el.removeAttribute(attr));
+    el.classList.remove('drive-attachment');
+    if (!embedded) {
+      const note = document.createElement('span');
+      note.className = 'att-drive-note';
+      note.textContent = 'arquivo no seu Google Drive';
+      el.appendChild(note);
+    }
+    el.removeAttribute('contenteditable');
+  }
+  return div.innerHTML;
 }
 function fmtBytes(bytes) {
   if (!bytes && bytes !== 0) return '';
@@ -4823,30 +5450,143 @@ function fmtBytes(bytes) {
   if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
   return (bytes / 1024 / 1024).toFixed(1).replace('.', ',') + ' MB';
 }
-/* Anexo de verdade (PDF, documento, planilha…): Storage ou, se couber,
- * embutido como link de download dentro da nota. */
+/* Anexo de verdade (PDF, documento, planilha…): Google Drive ou, se
+ * couber e o Drive não estiver disponível, embutido dentro da nota. */
 async function insertAttachmentFile(file) {
   if (!file) return;
   if (file.size > 50 * 1024 * 1024) { toast('Arquivo muito grande (limite de 50 MB por anexo).'); return; }
-  const insertLink = (href) => {
-    const ed = $('#note-editor');
-    ed.focus();
-    document.execCommand('insertHTML', false,
-      '<p class="attachment"><span>📎</span><a href="' + esc(href) + '" download="' + esc(file.name) +
-      '" target="_blank" rel="noopener">' + esc(file.name) + '</a>' +
-      '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span></p><p></p>');
-    scheduleSave();
-  };
-  const url = await uploadBlobToStorage(file, file.name);
-  if (url) { insertLink(url); toast('Anexo guardado na nuvem e inserido na nota.'); return; }
+  captureDriveEditorRange();
+  const ref = await tryStoreDriveFile(file, file.name, file.type, 'anexo',
+    'Guardando anexo no seu Drive…');
+  if (ref) {
+    insertHtmlInEditor(driveAttachmentHtml(ref));
+    hydrateDriveFiles($('#note-editor'));
+    toast('Anexo guardado no seu Google Drive e inserido na nota.');
+    return;
+  }
   if (state.mode === 'cloud' && file.size > 500 * 1024) {
-    toast('⚠️ Este arquivo é grande demais para ficar dentro da nota. ' +
-      'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) para anexar arquivos de verdade.');
+    toast('⚠️ Este arquivo é grande demais para ficar dentro da nota.' + driveFallbackNote() +
+      ' ele não foi inserido. Conecte ao Google Drive ou use um arquivo menor.');
     return;
   }
   const reader = new FileReader();
-  reader.onload = () => { insertLink(reader.result); toast('Anexo inserido na nota.'); };
+  reader.onload = () => {
+    insertHtmlInEditor(
+      '<p class="attachment"><span>📎</span><a href="' + esc(reader.result) + '" download="' + esc(file.name) +
+      '" target="_blank" rel="noopener">' + esc(file.name) + '</a>' +
+      '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span></p><p></p>');
+    toast(driveFallbackNote() + ' o anexo pequeno ficou dentro da própria nota.');
+  };
   reader.readAsDataURL(file);
+}
+/* Mover arquivos antigos embutidos (base64) para o Drive. Notas com senha
+ * ficam de fora, porque o conteúdo delas está criptografado. */
+function embeddedFilesInHtml(html) {
+  const div = document.createElement('div');
+  div.innerHTML = html || '';
+  const items = [];
+  div.querySelectorAll('img[src^="data:image/"], audio[src^="data:audio/"]').forEach((el) => {
+    const src = el.getAttribute('src') || '';
+    items.push({ bytes: Math.round(src.length * 0.75) });
+  });
+  div.querySelectorAll('.attachment a[href^="data:"]').forEach((el) => {
+    items.push({ bytes: Math.round((el.getAttribute('href') || '').length * 0.75) });
+  });
+  return items;
+}
+function countEmbeddedFiles() {
+  let files = 0, bytes = 0, notes = 0, lockedNotes = 0;
+  state.notes.forEach((n) => {
+    if (n.isLocked) { lockedNotes++; return; }
+    const items = embeddedFilesInHtml(n.contentHtml);
+    if (items.length) notes++;
+    files += items.length;
+    bytes += items.reduce((sum, item) => sum + item.bytes, 0);
+  });
+  return { files: files, bytes: bytes, notes: notes, lockedNotes: lockedNotes };
+}
+async function migrateEmbeddedFilesToDrive() {
+  if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
+    toast('Entre com o Google primeiro para mover os arquivos para o seu Drive.');
+    return;
+  }
+  if (state.openNoteId && editorState.dirty) await saveOpenNote();
+  const summary = countEmbeddedFiles();
+  if (!summary.files) {
+    toast('Não há foto, áudio ou anexo embutido para mover. Notas com senha não entram nesta mudança.');
+    return;
+  }
+  if (!confirm(
+    'Mover ' + summary.files + ' arquivo(s) embutido(s) de ' + summary.notes + ' nota(s) ' +
+    '(cerca de ' + fmtBytes(summary.bytes) + ') para a pasta “Caderno Verde” do seu Google Drive?\n\n' +
+    'Cada nota só é alterada depois que o arquivo dela for guardado no Drive. ' +
+    'Notas com senha ficam como estão.')) return;
+  let moved = 0, failed = 0, changedNotes = 0;
+  const total = summary.files;
+  try {
+    for (const note of state.notes.slice()) {
+      if (note.isLocked) continue;
+      const div = document.createElement('div');
+      div.innerHTML = note.contentHtml || '';
+      let changed = false;
+      const media = Array.from(div.querySelectorAll('img[src^="data:image/"], audio[src^="data:audio/"]'));
+      for (const el of media) {
+        const isAudio = el.tagName === 'AUDIO';
+        const blob = dataUrlToBlob(el.getAttribute('src'));
+        const ext = (blob.type.split('/')[1] || (isAudio ? 'webm' : 'jpg')).replace('jpeg', 'jpg');
+        const name = driveSafeFileName(el.getAttribute('alt'), isAudio ? 'audio' : 'foto') +
+          '-' + Date.now() + '-' + moved + '.' + ext;
+        showDriveProgress('Movendo arquivos para o Drive (' + (moved + failed + 1) + ' de ' + total + ')…',
+          Math.round(((moved + failed) / total) * 100));
+        const ref = await tryStoreDriveFile(blob, name, blob.type, isAudio ? 'audio' : 'imagem',
+          'Movendo arquivo para o Drive…');
+        if (!ref) { failed++; continue; }
+        el.removeAttribute('src');
+        el.classList.add('drive-file');
+        el.dataset.driveId = ref.id;
+        el.dataset.driveName = ref.name;
+        el.dataset.driveSize = String(ref.size);
+        el.dataset.driveType = ref.type;
+        el.dataset.driveKind = ref.kind;
+        if (!el.getAttribute('alt') && !isAudio) el.setAttribute('alt', ref.name);
+        changed = true;
+        moved++;
+      }
+      const attachments = Array.from(div.querySelectorAll('.attachment a[href^="data:"]'));
+      for (const link of attachments) {
+        const blob = dataUrlToBlob(link.getAttribute('href'));
+        const name = link.getAttribute('download') || link.textContent.trim() || 'anexo';
+        showDriveProgress('Movendo arquivos para o Drive (' + (moved + failed + 1) + ' de ' + total + ')…',
+          Math.round(((moved + failed) / total) * 100));
+        const ref = await tryStoreDriveFile(blob, name, blob.type, 'anexo',
+          'Movendo anexo para o Drive…');
+        if (!ref) { failed++; continue; }
+        const holder = link.closest('.attachment');
+        if (holder) {
+          const replacement = document.createElement('div');
+          replacement.innerHTML = driveAttachmentHtml(ref);
+          holder.replaceWith(replacement.firstElementChild);
+        }
+        changed = true;
+        moved++;
+      }
+      if (changed) {
+        const html = div.innerHTML;
+        saveNotePatch({ ...note, contentHtml: html, contentText: plainTextOf(html), updatedAt: nowIso() });
+        changedNotes++;
+      }
+      if (lastDriveError && lastDriveError.code === 'drive-declined') break;
+    }
+  } finally {
+    hideDriveProgress();
+  }
+  renderAll();
+  if (moved) {
+    toast('☁️ ' + moved + ' arquivo(s) movido(s) para o seu Google Drive em ' + changedNotes + ' nota(s).' +
+      (failed ? ' ' + failed + ' não foi(ram) movido(s) e continua(m) dentro da nota.' : ''));
+  } else {
+    toast('Nenhum arquivo foi movido. Suas notas continuam como estavam.');
+  }
 }
 
 /* ---------------- conflito entre aparelhos ---------------- */
@@ -5490,13 +6230,12 @@ function openDrawingModal() {
     if (!strokes.length) { toast('Desenhe algo primeiro.'); return; }
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     closeModal();
-    const url = await uploadBlobToStorage(blob, 'desenho-' + Date.now() + '.png');
-    const ed = $('#note-editor');
-    ed.focus();
-    if (url) {
-      document.execCommand('insertHTML', false, '<p><img class="drawing" src="' + url + '" alt="Desenho"></p><p></p>');
-      scheduleSave();
-      toast('Desenho guardado na nuvem e inserido na nota.');
+    captureDriveEditorRange();
+    const ref = await tryStoreDriveFile(blob, 'desenho-' + Date.now() + '.png', 'image/png', 'desenho',
+      'Guardando desenho no seu Drive…');
+    if (ref) {
+      insertDriveMedia(ref, 'imagem', 'Desenho', 'drawing');
+      toast('Desenho guardado no seu Google Drive e inserido na nota.');
     } else {
       insertImageDataUrl(canvas.toDataURL('image/png'));
     }
@@ -6095,6 +6834,7 @@ function openFlashcards() {
       (revealed
         ? '<div class="flash-back">' + sanitizeHtml(current.backHtml) + '</div>'
         : '<div class="flash-hint">Toque no cartão para ver a resposta</div>');
+    if (revealed) hydrateDriveFiles(card);
     actions.innerHTML = '';
     if (revealed) {
       [['😖 Não lembrei', 0], ['🙂 Lembrei', 1], ['😎 Fácil', 2]].forEach(([label, grade]) => {
@@ -6494,7 +7234,12 @@ htmlToMarkdown = function (html) {
       else if (tag === 'sup') out += '^' + inner + '^';
       else if (tag === 'a') {
         const href = child.getAttribute('href') || '';
-        if (child.classList.contains('note-link') || href.indexOf('#nv-note:') === 0) {
+        const driveHolder = child.closest ? child.closest('[data-drive-id]') : null;
+        if (child.dataset.driveId || (driveHolder && driveHolder.classList.contains('attachment'))) {
+          const driveName = child.dataset.driveName ||
+            (driveHolder && driveHolder.dataset.driveName) || child.textContent.trim() || 'arquivo';
+          out += '[' + child.textContent.trim() + '](arquivo-no-google-drive:' + driveName + ')';
+        } else if (child.classList.contains('note-link') || href.indexOf('#nv-note:') === 0) {
           out += '[[' + child.textContent.trim() + ']]';
         } else if (child.classList.contains('attachment') || child.closest('.attachment')) {
           out += '[' + child.textContent.trim() + '](' + (href.indexOf('data:') === 0 ? 'anexo-embutido' : href) + ')';
@@ -6504,7 +7249,8 @@ htmlToMarkdown = function (html) {
       } else if (tag === 'img') {
         const src = child.getAttribute('src') || '';
         out += '![' + (child.getAttribute('alt') || 'imagem') + '](' +
-          (src.indexOf('data:') === 0 ? 'imagem-embutida-na-nota' : src) + ')';
+          (child.dataset.driveId ? 'imagem-no-google-drive:' + (child.dataset.driveName || 'imagem')
+            : src.indexOf('data:') === 0 ? 'imagem-embutida-na-nota' : src) + ')';
       } else if (tag === 'input') { /* checkbox tratado na lista */ }
       else out += inner;
     });
@@ -6583,7 +7329,9 @@ htmlToMarkdown = function (html) {
           .map((c) => (c.nodeType === 1 ? inline(c) : c.textContent)).join(' ').trim());
     } else if (tag === 'audio') {
       const src = node.getAttribute('src') || '';
-      blocks.push('[áudio gravado](' + (src.indexOf('data:') === 0 ? 'audio-embutido-na-nota' : src) + ')');
+      blocks.push('[áudio gravado](' +
+        (node.dataset.driveId ? 'audio-no-google-drive:' + (node.dataset.driveName || 'audio')
+          : src.indexOf('data:') === 0 ? 'audio-embutido-na-nota' : src) + ')');
     } else if (tag === 'img') blocks.push(inline(node.parentElement || div).trim() || '![imagem]()');
     else Array.from(node.childNodes).forEach(walkBlock);
   };
@@ -6620,6 +7368,29 @@ function noteToEnexXml(n) {
       }
     }
   });
+  div.querySelectorAll('audio[src^="data:"]').forEach((audio) => {
+    const src = audio.getAttribute('src') || '';
+    const mime = (src.match(/^data:([^;,]+)/) || [])[1] || 'audio/webm';
+    const hash = addResource(src, 'audio.' + (mime.split('/')[1] || 'webm'));
+    if (hash) {
+      const media = document.createElement('en-media');
+      media.setAttribute('type', mime);
+      media.setAttribute('hash', hash);
+      audio.replaceWith(media);
+    }
+  });
+  div.querySelectorAll('.attachment a[href^="data:"]').forEach((link) => {
+    const href = link.getAttribute('href') || '';
+    const mime = (href.match(/^data:([^;,]+)/) || [])[1] || 'application/octet-stream';
+    const name = link.getAttribute('download') || link.textContent.trim() || 'anexo';
+    const hash = addResource(href, name);
+    if (hash) {
+      const media = document.createElement('en-media');
+      media.setAttribute('type', mime);
+      media.setAttribute('hash', hash);
+      link.replaceWith(media);
+    }
+  });
   div.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
     const todo = document.createElement('en-todo');
     if (cb.hasAttribute('checked')) todo.setAttribute('checked', 'true');
@@ -6638,13 +7409,20 @@ function noteToEnexXml(n) {
     (n.tags || []).map((t) => '<tag>' + esc(t) + '</tag>').join('') +
     resourceXml + '</note>';
 }
-function exportNotesEnex(notes, fileName) {
+async function exportNotesEnex(notes, fileName) {
   const usable = notes.filter((n) => !n.isLocked);
   if (!usable.length) { toast('Nenhuma nota exportável (notas com senha ficam de fora).'); return; }
+  const resolvedNotes = [];
+  for (const n of usable) {
+    resolvedNotes.push({
+      ...n,
+      contentHtml: await resolveDriveHtml(n.contentHtml || '', { embedAudio: true, embedAttachments: true })
+    });
+  }
   const xml = '<?xml version="1.0" encoding="UTF-8"?>' +
     '<!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export3.dtd">' +
     '<en-export export-date="' + enexTimestamp(nowIso()) + '" application="Caderno Verde" version="1">' +
-    usable.map(noteToEnexXml).join('') + '</en-export>';
+    resolvedNotes.map(noteToEnexXml).join('') + '</en-export>';
   downloadFile(fileName, xml, 'application/octet-stream');
   toast(usable.length + ' nota(s) exportada(s) em .enex (formato do Evernote).');
 }
@@ -6654,18 +7432,22 @@ function exportNotebookEnex(notebookId) {
   const notes = activeNotes().filter((n) => ids.includes(n.notebookId));
   exportNotesEnex(notes, 'caderno-' + ((nb && nb.name) || 'notas').replace(/[\\/:*?"<>|]/g, '-') + '.enex');
 }
-function printNotebook(notebookId) {
+async function printNotebook(notebookId) {
   const ids = notebookAndChildrenIds(notebookId);
   const nb = state.notebooks.find((x) => x.id === notebookId);
   const notes = activeNotes().filter((n) => ids.includes(n.notebookId) && !n.isLocked);
   if (!notes.length) { toast('Este caderno não tem notas para imprimir.'); return; }
   const area = document.createElement('div');
   area.className = 'print-notebook-area';
-  area.innerHTML = '<h1>' + esc((nb && nb.name) || 'Caderno') + '</h1>' + notes.map((n) =>
-    '<section class="print-note"><h2>' + esc(n.title || 'Sem título') + '</h2>' +
-    '<p class="print-meta">' + esc(fmtDate(n.updatedAt)) +
-    (n.tags && n.tags.length ? ' · ' + n.tags.map((t) => '#' + esc(t)).join(' ') : '') + '</p>' +
-    sanitizeHtml(n.contentHtml || '') + '</section>').join('');
+  const sections = [];
+  for (const n of notes) {
+    const resolved = await resolveDriveHtml(n.contentHtml || '');
+    sections.push('<section class="print-note"><h2>' + esc(n.title || 'Sem título') + '</h2>' +
+      '<p class="print-meta">' + esc(fmtDate(n.updatedAt)) +
+      (n.tags && n.tags.length ? ' · ' + n.tags.map((t) => '#' + esc(t)).join(' ') : '') + '</p>' +
+      sanitizeHtml(resolved) + '</section>');
+  }
+  area.innerHTML = '<h1>' + esc((nb && nb.name) || 'Caderno') + '</h1>' + sections.join('');
   document.body.appendChild(area);
   document.body.classList.add('printing-notebook');
   const cleanup = () => {
@@ -6703,39 +7485,27 @@ openExportMenu = function () {
  * Sem servidor: pede ao Google uma permissão só para arquivos criados pelo
  * Caderno Verde (escopo drive.file) e envia o backup para o Drive dele. */
 async function backupToGoogleDrive() {
-  if (state.mode !== 'cloud' || !auth) {
+  if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
     toast('Entre com o Google primeiro para salvar o backup no seu Drive.');
     return;
   }
-  toast('O Google vai pedir permissão para o Caderno Verde guardar o backup no seu Drive. ' +
-    'Ele só enxerga os arquivos que ele mesmo cria.');
+  if (!driveTokenValid() && !driveAuthorizedBefore()) {
+    toast('O Google vai pedir permissão para o Caderno Verde guardar o backup na pasta “Caderno Verde” do seu Drive. ' +
+      'Ele só enxerga os arquivos que ele mesmo cria.');
+  }
   try {
-    const provider = new firebase.auth.GoogleAuthProvider();
-    provider.addScope('https://www.googleapis.com/auth/drive.file');
-    const cred = await auth.currentUser.reauthenticateWithPopup(provider);
-    const accessToken = cred.credential && cred.credential.accessToken;
-    if (!accessToken) throw new Error('sem token');
     const data = backupData();
     const fileName = 'caderno-verde-backup-' + todayIsoLocal() + '.json';
-    const boundary = 'cv' + Math.random().toString(36).slice(2);
-    const body =
-      '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
-      JSON.stringify({ name: fileName, mimeType: 'application/json' }) +
-      '\r\n--' + boundary + '\r\nContent-Type: application/json\r\n\r\n' +
-      JSON.stringify(data) + '\r\n--' + boundary + '--';
-    const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        'Content-Type': 'multipart/related; boundary=' + boundary
-      },
-      body: body
-    });
-    if (!response.ok) throw new Error('Drive respondeu ' + response.status);
-    toast('☁️ Backup salvo no seu Google Drive: ' + fileName);
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const ref = await tryStoreDriveFile(blob, fileName, 'application/json', 'backup',
+      'Guardando backup no seu Drive…');
+    if (!ref) throw lastDriveError || new Error('Drive indisponível');
+    state.settings.lastBackupAt = nowIso();
+    saveSettings();
+    toast('☁️ Backup salvo na pasta “Caderno Verde” do seu Google Drive: ' + fileName);
   } catch (e) {
     console.error(e);
-    if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) {
+    if (e && e.code === 'drive-declined') {
       toast('Backup no Drive cancelado. Nada foi alterado; o backup em ZIP continua disponível.');
     } else {
       toast('Não foi possível salvar no Drive agora. O backup em ZIP continua disponível nas configurações.');
@@ -6951,25 +7721,73 @@ appendSettingsExtras = function (wrap) {
   notif.appendChild(notifBtn); notif.appendChild(notifOff);
   wrap.appendChild(notif);
 
-  // Fotos e anexos na nuvem
-  const files = settingsSection('🖼️ Fotos e anexos na nuvem');
-  files.innerHTML += '<p class="muted">Com o armazenamento de arquivos ativo, fotos, áudios e anexos ' +
-    '(PDF, documentos) ficam guardados como arquivos na sua nuvem e a nota guarda só o link — ' +
-    'a nota fica leve e sincroniza rápido. Sem ele, arquivos pequenos ficam dentro da própria nota ' +
-    'e arquivos grandes são recusados com aviso.</p>' +
-    '<p class="muted">Situação: ' + (storageReady()
-      ? 'pronto para usar neste aparelho. Se o armazenamento ainda não foi ativado no Firebase, ' +
-        'o primeiro arquivo grande vai avisar. Ativação (uma única vez): siga o arquivo ' +
-        'FIREBASE_STORAGE_SETUP.md do projeto.'
-      : 'entre com o Google para usar. A ativação no Firebase é feita uma única vez, ' +
-        'seguindo o arquivo FIREBASE_STORAGE_SETUP.md do projeto.') + '</p>';
+  // Fotos, áudios, desenhos e anexos no Google Drive do dono
+  const files = settingsSection('☁️ Fotos, áudios e anexos no seu Google Drive');
+  const embedded = countEmbeddedFiles();
+  const driveStatus = state.mode !== 'cloud'
+    ? 'entre com o Google para usar. No modo local, arquivos pequenos ficam dentro da própria nota.'
+    : driveTokenValid()
+      ? 'conectado neste momento ✅ Os próximos arquivos vão para a pasta “Caderno Verde” do seu Drive.'
+      : driveAuthorizedBefore()
+        ? 'permissão já dada antes. Ao guardar ou abrir um arquivo, o Google pode pedir uma confirmação rápida.'
+        : 'ainda não conectado. A permissão só é pedida quando você guardar o primeiro arquivo.';
+  files.innerHTML += '<p class="muted">Fotos, áudios, desenhos e anexos (PDF, documentos) ficam na pasta ' +
+    '<strong>“Caderno Verde” do seu Google Drive</strong> e contam nos seus <strong>15 GB gratuitos</strong>. ' +
+    'A nota guarda só a referência, sem link público: os arquivos continuam privados e só você acessa. ' +
+    'Arquivo grande pode demorar no celular; o envio mostra o progresso.</p>' +
+    '<p class="muted">Depois de aberto uma vez neste aparelho, o arquivo fica em cópia offline para abrir sem internet. ' +
+    'Remover um anexo da nota <strong>não apaga</strong> o arquivo do Drive. ' +
+    'Se você recusar a permissão ou estiver sem internet, arquivo pequeno fica dentro da própria nota, com aviso; ' +
+    'arquivo grande não é inserido até dar para guardar no Drive.</p>' +
+    '<p class="muted">Situação: ' + esc(driveStatus) + '</p>' +
+    '<p class="muted">Arquivos antigos ainda dentro das notas: <strong>' + embedded.files + '</strong>' +
+    (embedded.files ? ' (cerca de ' + esc(fmtBytes(embedded.bytes)) + ' em ' + embedded.notes + ' nota(s))' : '') +
+    '. Notas com senha não entram na mudança automática. A senha da nota protege o texto e a referência; ' +
+    'o arquivo em si continua privado na sua conta do Drive, mas não é criptografado pela senha da nota.</p>';
+  const connectDriveBtn = document.createElement('button');
+  connectDriveBtn.type = 'button'; connectDriveBtn.className = 'btn-primary';
+  connectDriveBtn.textContent = driveTokenValid() ? '☁️ Drive conectado (conferir pasta)' : '☁️ Conectar ao meu Google Drive';
+  connectDriveBtn.addEventListener('click', async () => {
+    try {
+      await getDriveAccessToken();
+      await ensureDriveFolder();
+      toast('Google Drive conectado. A pasta “Caderno Verde” está pronta.');
+      hydrateDriveFiles($('#note-editor'), { interactive: true });
+    } catch (e) {
+      toast(e && e.code === 'drive-declined'
+        ? 'Acesso ao Drive não autorizado. Nada foi alterado.'
+        : 'Não foi possível conectar ao Drive agora. Confira a internet e tente de novo.');
+    }
+  });
+  const migrateBtn = document.createElement('button');
+  migrateBtn.type = 'button'; migrateBtn.className = 'btn-ghost';
+  migrateBtn.textContent = 'Mover arquivos embutidos para o Drive' +
+    (embedded.files ? ' (' + embedded.files + ')' : '');
+  migrateBtn.disabled = !embedded.files;
+  migrateBtn.addEventListener('click', migrateEmbeddedFilesToDrive);
+  const clearCacheBtn = document.createElement('button');
+  clearCacheBtn.type = 'button'; clearCacheBtn.className = 'btn-ghost';
+  clearCacheBtn.textContent = 'Apagar cópias offline dos arquivos neste aparelho';
+  clearCacheBtn.addEventListener('click', async () => {
+    await clearDriveCaches();
+    document.querySelectorAll('img[data-drive-id], audio[data-drive-id]').forEach((el) => {
+      el.removeAttribute('src');
+      el.removeAttribute('data-drive-loaded');
+    });
+    toast('Cópias offline apagadas deste aparelho. Os arquivos continuam no seu Google Drive.');
+    hydrateDriveFiles($('#note-editor'));
+  });
+  files.appendChild(connectDriveBtn);
+  files.appendChild(migrateBtn);
+  files.appendChild(clearCacheBtn);
   wrap.appendChild(files);
 
   // Backup no Drive + meta diária
   const drive = settingsSection('☁️ Backup no Google Drive e meta de escrita');
-  drive.innerHTML += '<p class="muted">Guarde uma cópia completa (notas, cadernos, modelos, aparência e ' +
-    'configurações) no seu próprio Google Drive. O Google pede permissão uma vez; o Caderno Verde só ' +
-    'enxerga os arquivos que ele mesmo cria. O backup em ZIP continua disponível.</p>' +
+  drive.innerHTML += '<p class="muted">Guarde uma cópia das notas, cadernos, modelos, aparência e ' +
+    'configurações na pasta “Caderno Verde” do seu Google Drive. Fotos, áudios e anexos já ficam nessa pasta; ' +
+    'o arquivo de backup guarda as referências deles, sem duplicar os arquivos. O Google pede permissão uma vez; ' +
+    'o Caderno Verde só enxerga os arquivos que ele mesmo cria. O backup em ZIP continua disponível.</p>' +
     '<label>Meta diária de palavras<input id="m-pref-goal" type="number" min="10" max="10000" step="10" value="' +
     (prefs.dailyWordGoal || 200) + '"></label>';
   const driveBtn = document.createElement('button');
@@ -7090,6 +7908,22 @@ function initExtras2() {
   });
   window.addEventListener('scroll', hideTableTools, true);
   bindDragDropFiles();
+  document.addEventListener('selectionchange', captureDriveEditorRange);
+  document.addEventListener('click', (e) => {
+    const removeBtn = e.target.closest ? e.target.closest('.drive-remove-attachment') : null;
+    if (removeBtn) {
+      e.preventDefault();
+      const holder = removeBtn.closest('.attachment[data-drive-id]');
+      if (holder) removeDriveAttachment(holder);
+      return;
+    }
+    const link = e.target.closest ? e.target.closest('a.attachment-open[data-drive-id]') : null;
+    if (link) {
+      e.preventDefault();
+      const holder = link.closest('.attachment[data-drive-id]') || link;
+      openDriveAttachment(holder);
+    }
+  });
   watchServiceWorkerUpdates();
   if (!reminderInterval) {
     reminderInterval = setInterval(checkRemindersNow, 30000);

@@ -1,46 +1,41 @@
-# Ativar fotos, áudios e anexos na nuvem (Firebase Storage)
+# Fotos, áudios e anexos: caminho escolhido é o Google Drive
 
-Isto é um passo único, feito uma vez só pelo dono do Caderno Verde.
-Enquanto não ativar, o aplicativo continua funcionando: fotos e áudios
-pequenos ficam dentro da própria nota, e ele avisa quando algo é grande
-demais para caber. Depois de ativar, foto, áudio e anexo (PDF, documento)
-ficam guardados na nuvem e a nota guarda só o link — cabe muito mais.
+O Caderno Verde **não precisa mais do Firebase Storage** para guardar
+fotos, áudios, desenhos e anexos.
 
-## Passo a passo (uns 3 minutos)
+## Por que mudou
 
-1. Abra o **Firebase Console** e entre com o seu Google:
-   https://console.firebase.google.com
-2. Clique no projeto **caderno-verde-muse-333fa**.
-3. No menu da esquerda, clique em **Storage**.
-4. Clique em **Começar** (ou "Get started").
-5. Escolha **Iniciar no modo de produção** e clique em **Avançar**.
-6. Confirme o local (pode deixar o que aparecer) e clique em **Concluir**.
-   Aguarde alguns segundos até o painel do Storage abrir.
-7. No topo do painel do Storage, clique na aba **Regras**.
-8. Apague o texto que estiver lá e cole todo o conteúdo do arquivo
-   **storage.rules** (está na mesma pasta deste arquivo, no GitHub).
-9. Clique em **Publicar**.
-10. Pronto. Abra o Caderno Verde e insira uma foto numa nota para testar.
+O Firebase passou a exigir o plano **Blaze**, com conta de faturamento e
+cartão cadastrado, para ativar o Storage. Como a ideia do projeto é não
+depender de cartão, o caminho escolhido foi o **Google Drive do próprio
+dono**, sem custo novo e sem servidor.
 
-## O que essas regras fazem
+## Como funciona agora
 
-- Cada pessoa só consegue ler e escrever na própria pasta
-  (`users/{seu-id}/...`), e só estando logada com o Google.
-- Ninguém mais acessa os arquivos. Como só o seu e-mail pode abrir o
-  Caderno Verde, na prática só você vê suas fotos, áudios e anexos.
+- Ao guardar o primeiro arquivo, o Caderno Verde pede permissão ao Google
+  com o escopo limitado `drive.file`.
+- Os arquivos vão para uma pasta chamada **“Caderno Verde”** no Drive do
+  dono e contam nos **15 GB gratuitos** da conta.
+- A nota guarda somente a referência privada do arquivo (identificação,
+  nome, tamanho e tipo). **Não é criado link público.**
+- O aplicativo só enxerga os arquivos que ele mesmo cria.
+- Depois de aberto uma vez num aparelho, o arquivo pode ficar em cópia
+  offline nesse aparelho. Sair da conta apaga essas cópias locais.
+- Remover um anexo da nota não apaga o arquivo do Drive; ele continua na
+  pasta “Caderno Verde”.
+- Sem permissão ou sem internet, arquivo pequeno pode ficar dentro da
+  própria nota, com aviso. Arquivo grande só entra quando der para guardar
+  no Drive.
+- Nas configurações há um botão para mover arquivos antigos embutidos
+  nas notas para o Drive. Notas com senha não entram nessa mudança
+  automática.
 
-## Custo
+## E o Firebase Storage?
 
-O plano gratuito do Firebase Storage inclui 5 GB guardados e 1 GB de
-download por dia — muito mais do que um caderno pessoal usa. Se um dia
-passar disso, o Firebase avisa antes de cobrar qualquer coisa (no plano
-gratuito ele simplesmente pausa, não gera fatura surpresa).
+Ele virou **opcional e não necessário**. O arquivo `storage.rules` pode
+continuar no repositório como registro, mas o aplicativo não usa mais o
+Firebase Storage para foto, áudio, desenho ou anexo. Não é preciso fazer
+upgrade para o plano Blaze nem cadastrar cartão por causa do Caderno Verde.
 
-## Se algo der errado
-
-- **"Permissão negada" ao inserir foto:** confira se as regras foram
-  publicadas (passos 7 a 9) e se você está logado com o mesmo e-mail.
-- **Não achou o botão Começar:** o Storage já pode estar ativo; vá direto
-  para a aba **Regras** (passo 7).
-- O aplicativo nunca perde a nota por causa disso: se o envio falhar, ele
-  tenta guardar dentro da nota e avisa o que aconteceu.
+O Firebase continua sendo usado para o login com Google e para a
+sincronização das notas no Firestore.
