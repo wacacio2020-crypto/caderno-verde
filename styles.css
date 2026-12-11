@@ -1278,3 +1278,50 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
   .search-box .save-search-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
   .sidebar-heading .btn-mini { min-height: 40px; }
 }
+
+/* ---- Quarta leva: diálogos, mídia, ferramentas, acessibilidade ---- */
+.app-dialog-text { white-space: pre-line; font-size: 16px; }
+.app-dialog input, .app-dialog textarea { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.app-dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.app-dialog-btn { flex: 1 1 auto; min-height: 48px; font-size: 16px; }
+.backup-notice { position: fixed; left: 50%; transform: translateX(-50%); bottom: 18px; z-index: 1200; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 24px)); padding: 12px 14px; border-radius: 14px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); box-shadow: 0 10px 32px rgba(0,0,0,.25); }
+.backup-notice button { min-height: 44px; }
+.pdf-preview { width: 100%; height: min(70vh, 720px); border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.video-preview, .note-editor video.drive-video { width: 100%; max-width: 720px; border-radius: 12px; background: #000; }
+.note-editor img.img-small { max-width: 240px; }
+.note-editor img.img-medium { max-width: 480px; }
+.note-editor img.img-large { max-width: 100%; }
+.photo-caption { text-align: center; color: var(--dim); font-size: 14px; margin-top: 2px; }
+.audio-transcript { background: var(--accent-soft); border-radius: 10px; padding: 8px 12px; }
+.dup-pair { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin: 12px 0; background: var(--surface); }
+.dup-note { margin: 6px 0; }
+.order-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+.order-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); min-height: 48px; }
+.order-handle { cursor: grab; color: var(--dim); padding: 10px 6px; touch-action: none; }
+.order-label { flex: 1; overflow-wrap: anywhere; }
+.order-row button { min-width: 44px; min-height: 44px; }
+.mindmap { display: flex; flex-direction: column; gap: 8px; }
+.mindmap-center { align-self: center; background: var(--accent); color: var(--on-accent); font-weight: 700; border-radius: 999px; padding: 10px 18px; text-align: center; }
+.mindmap-node { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; padding: 8px 12px; }
+.mindmap-node.level-1 { font-weight: 700; }
+.mindmap-node.level-3 { font-size: 14px; }
+.timeline-month { margin: 18px 0 6px; text-transform: capitalize; }
+.timeline-item { min-height: 44px; }
+.bg-color-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.bg-color-swatch { width: 56px; height: 56px; border-radius: 14px; border: 2px solid var(--border); font-size: 12px; color: var(--text); }
+.bg-color-swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.over-limit { color: var(--danger); }
+.list-more { list-style: none; padding: 10px; }
+.list-more button { min-height: 48px; }
+.check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.check-row input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
+/* Alvos de toque confortáveis (~44px) onde faltava. */
+.icon-btn, .nb-actions button, .tag-chip, .dropdown-item, .toolbar button { min-height: 44px; }
+.tag-chip { display: inline-flex; align-items: center; }
+.dropdown-item { display: flex; align-items: center; width: 100%; text-align: left; }
+@media (max-width: 760px) {
+  .app-dialog-actions { flex-direction: column; }
+  .app-dialog-btn { width: 100%; }
+  .pdf-preview { height: 62vh; }
+  .backup-notice { bottom: 12px; }
+}

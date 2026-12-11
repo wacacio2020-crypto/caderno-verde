@@ -1,1 +1,119 @@
-{"background_color":"#f3efe6","description":"Caderno de anotações estilo Evernote, em português. Login com Google e sincronização na nuvem.","display":"standalone","icons":[{"purpose":"any","sizes":"192x192","src":"icon-192.png","type":"image/png"},{"purpose":"any","sizes":"512x512","src":"icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"192x192","src":"icon-192.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"icon-512.png","type":"image/png"},{"purpose":"any","sizes":"any","src":"icon.svg","type":"image/svg+xml"}],"lang":"pt-BR","name":"Caderno Verde — Cadernos e Anotações","orientation":"portrait-primary","scope":"./","share_target":{"action":"./index.html","enctype":"application/x-www-form-urlencoded","method":"GET","params":{"text":"text","title":"title","url":"url"}},"short_name":"Caderno Verde","shortcuts":[{"description":"Criar uma nota nova","icons":[{"sizes":"192x192","src":"icon-192.png","type":"image/png"}],"name":"Nova nota","short_name":"Nova nota","url":"./index.html?action=new"},{"description":"Abrir a nota do dia","icons":[{"sizes":"192x192","src":"icon-192.png","type":"image/png"}],"name":"Nota de Hoje","short_name":"Nota de Hoje","url":"./index.html?action=daily"},{"description":"Buscar nas notas","icons":[{"sizes":"192x192","src":"icon-192.png","type":"image/png"}],"name":"Buscar","short_name":"Buscar","url":"./index.html?action=search"}],"start_url":"./index.html","theme_color":"#123528"}
+{
+  "background_color": "#f3efe6",
+  "description": "Caderno de anotações estilo Evernote, em português. Login com Google e sincronização na nuvem.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "192x192",
+      "src": "icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "lang": "pt-BR",
+  "name": "Caderno Verde — Cadernos e Anotações",
+  "orientation": "portrait-primary",
+  "scope": "./",
+  "share_target": {
+    "action": "./index.html",
+    "enctype": "application/x-www-form-urlencoded",
+    "method": "GET",
+    "params": {
+      "text": "text",
+      "title": "title",
+      "url": "url"
+    }
+  },
+  "short_name": "Caderno Verde",
+  "shortcuts": [
+    {
+      "description": "Criar uma nota nova",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Nova nota",
+      "short_name": "Nova nota",
+      "url": "./index.html?action=new"
+    },
+    {
+      "description": "Abrir a nota do dia",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Nota de Hoje",
+      "short_name": "Nota de Hoje",
+      "url": "./index.html?action=daily"
+    },
+    {
+      "description": "Buscar nas notas",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Buscar",
+      "short_name": "Buscar",
+      "url": "./index.html?action=search"
+    }
+  ],
+  "start_url": "./index.html",
+  "theme_color": "#123528",
+  "id": "./index.html",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
+  "file_handlers": [
+    {
+      "action": "./index.html",
+      "accept": {
+        "text/markdown": [
+          ".md",
+          ".markdown"
+        ],
+        "text/plain": [
+          ".txt"
+        ]
+      }
+    }
+  ]
+}

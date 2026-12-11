@@ -7,9 +7,12 @@
  *   pessoa toca em atualizar (mensagem SKIP_WAITING).
  */
 'use strict';
-const CACHE_NAME = 'caderno-verde-v3';
+/* Versão única do app: troque SÓ este carimbo a cada publicação. */
+const APP_VERSION = '2026-12-11-4';
+const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
+const CDN_MAX_ENTRIES = 60; // limite simples do cache de bibliotecas
 const ASSETS = [
   './',
   'index.html',
@@ -24,6 +27,15 @@ const ASSETS = [
 /* Só bibliotecas conhecidas entram no cache de CDN. */
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'www.gstatic.com'];
 const CDN_PATH_OK = /\.(js|css|woff2?|ttf|png|svg)(\?.*)?$/i;
+
+/* Mantém o cache de CDN enxuto: apaga as entradas mais antigas. */
+async function trimCache(cache, maxEntries) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= maxEntries) return;
+    await Promise.all(keys.slice(0, keys.length - maxEntries).map((k) => cache.delete(k)));
+  } catch (e) { /* cache é só reserva: falhar aqui não quebra o app */ }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -61,7 +73,7 @@ self.addEventListener('fetch', (event) => {
         cache.match(event.request).then((cached) => {
           const network = fetch(event.request).then((response) => {
             if (response && (response.ok || response.type === 'opaque')) {
-              cache.put(event.request, response.clone());
+              cache.put(event.request, response.clone()).then(() => trimCache(cache, CDN_MAX_ENTRIES));
             }
             return response;
           }).catch(() => cached);
