@@ -598,7 +598,7 @@ function setSaveStatus(s) {
   else if (s === 'pending') el.textContent = '☁️ Enviando alterações…';
   else if (s === 'saved') el.textContent = state.mode === 'cloud' ? 'Salvo na nuvem ✓' : 'Salvo neste navegador ✓';
   else if (s === 'error') el.textContent = 'Erro ao salvar — tente de novo';
-  else el.textContent = '';
+  else el.textContent = 'Salvo';
 }
 function upsertNote(patch) {
   const i = state.notes.findIndex((n) => n.id === patch.id);
@@ -802,15 +802,21 @@ function renderAll() {
   renderSidebar();
   $$('.nav-item').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === state.view);
-    const count = b.dataset.view === 'trash' ? trashedNotes().length
-      : b.dataset.view === 'tasks' ? activeNotes().filter((n) => n.hasChecklist || n.dueDate || n.priority).length
-      : b.dataset.view === 'reminders' ? activeNotes().filter((n) => n.reminderAt).length
+    const active = activeNotes();
+    const count = b.dataset.view === 'home' ? active.length
+      : b.dataset.view === 'inbox' ? active.filter((n) => !n.notebookId).length
+      : b.dataset.view === 'trash' ? trashedNotes().length
+      : b.dataset.view === 'tasks' ? active.filter((n) => n.hasChecklist || n.dueDate || n.priority).length
+      : b.dataset.view === 'reminders' ? active.filter((n) => n.reminderAt).length
       : b.dataset.view === 'archived' ? archivedNotes().length
-      : b.dataset.view === 'deadlines' ? activeNotes().filter((n) => n.dueDate || n.reminderAt).length
+      : b.dataset.view === 'recent' ? active.filter((n) => Date.now() - new Date(n.updatedAt).getTime() < 30 * 24 * 3600 * 1000).length
+      : b.dataset.view === 'deadlines' ? active.filter((n) => n.dueDate || n.reminderAt).length
+      : b.dataset.view === 'favorites' ? active.filter((n) => n.isFavorite).length
+      : b.dataset.view === 'kanban' ? active.length
       : b.dataset.view === 'alltasks' ? countOpenTasks() : 0;
     let c = b.querySelector('.count');
-    if (count > 0) { if (!c) { c = document.createElement('span'); c.className = 'count'; b.appendChild(c); } c.textContent = count; }
-    else if (c) c.remove();
+    if (!c) { c = document.createElement('span'); c.className = 'count'; b.appendChild(c); }
+    c.textContent = count;
   });
   const isKanban = state.view === 'kanban';
   const isHome = state.view === 'home' && !state.openNoteId;
@@ -1036,8 +1042,7 @@ function toggleNoteFlag(n, key, label) {
   if (state.mode === 'cloud') saveDoc('notes', patch);
   renderSidebar(); renderList();
   if (state.openNoteId === n.id) {
-    $('#btn-favorite').textContent = patch.isFavorite ? '★ Favoritado' : '☆ Favoritar';
-    $('#btn-pin').textContent = patch.isPinned ? '📌 Fixado' : '📌 Fixar';
+    updateEditorFlagButtons(patch);
   }
   toast(label + (patch[key] ? ' ativado.' : ' desativado.'));
 }
@@ -1145,8 +1150,8 @@ function noteListItem(n, opts) {
     : '') +
     (reorder
     ? '<span class="drag-handle" title="Arraste para mudar a ordem"><span class="grip">⋮⋮</span>' +
-      '<button type="button" class="move-btn" data-move="-1" title="Mover para cima">▲</button>' +
-      '<button type="button" class="move-btn" data-move="1" title="Mover para baixo">▼</button></span>'
+      '<span class="move-btns"><button type="button" class="move-btn" data-move="-1" title="Mover para cima" aria-label="Mover nota para cima">▲</button>' +
+      '<button type="button" class="move-btn" data-move="1" title="Mover para baixo" aria-label="Mover nota para baixo">▼</button></span></span>'
     : '') +
     '<div class="note-item-main"><span class="note-item-title">' + highlightTerms(n.title || 'Sem título') + '</span>' +
     '<span class="note-item-snippet' + (prefs.privacyBlur ? ' privacy-blur' : '') + '">' + highlightTerms(snippetOf(n) || 'Sem conteúdo') + '</span>' +
@@ -1159,8 +1164,8 @@ function noteListItem(n, opts) {
     '</div>' +
     '<span class="note-item-flags">' + flags +
     (showQuickBtns
-      ? '<button type="button" class="card-btn' + (n.isPinned ? ' active' : '') + '" data-act="pin" title="' + (n.isPinned ? 'Desafixar' : 'Fixar no topo') + '">' + (n.isPinned ? '📌' : '📍') + '</button>' +
-        '<button type="button" class="card-btn' + (n.isFavorite ? ' active' : '') + '" data-act="fav" title="' + (n.isFavorite ? 'Remover dos favoritos' : 'Favoritar') + '">' + (n.isFavorite ? '⭐' : '☆') + '</button>'
+      ? '<button type="button" class="card-btn' + (n.isPinned ? ' active' : '') + '" data-act="pin" title="' + (n.isPinned ? 'Desafixar' : 'Fixar no topo') + '" aria-label="' + (n.isPinned ? 'Desafixar nota' : 'Fixar nota no topo') + '" aria-pressed="' + !!n.isPinned + '">' + (n.isPinned ? '📌' : '📍') + '</button>' +
+        '<button type="button" class="card-btn' + (n.isFavorite ? ' active' : '') + '" data-act="fav" title="' + (n.isFavorite ? 'Remover dos favoritos' : 'Favoritar') + '" aria-label="' + (n.isFavorite ? 'Remover nota dos favoritos' : 'Favoritar nota') + '" aria-pressed="' + !!n.isFavorite + '">' + (n.isFavorite ? '⭐' : '☆') + '</button>'
       : '') +
     '</span>';
   const chk = li.querySelector('.batch-check');
@@ -1227,6 +1232,13 @@ function renderList() {
   ul.classList.toggle('grid-mode', prefs.listMode === 'grid');
   ul.classList.toggle('compact-mode', prefs.listMode === 'compact');
   const reorder = canReorderList();
+  const reorderBtn = $('#btn-reorder');
+  if (reorderBtn) {
+    reorderBtn.classList.toggle('active', state.sort === 'manual');
+    reorderBtn.title = reorder
+      ? 'Reordenar arrastando as notas pela alça ⋮⋮ (ou pelas setinhas ▲▼)'
+      : 'Para reordenar, limpe a busca/filtros e saia da lixeira e das arquivadas';
+  }
   const pinned = list.filter((n) => n.isPinned);
   const others = list.filter((n) => !n.isPinned);
   const addItems = (arr) => arr.forEach((n) => ul.appendChild(noteListItem(n, { draggable: state.view === 'kanban', reorder })));
@@ -1391,7 +1403,22 @@ function renderEditor() {
   const locked = n.isLocked && !decryptedCache[n.id];
   $('#note-locked').classList.toggle('hidden', !locked);
   $('#editor-body').classList.toggle('hidden', locked);
-  if (locked) { $('#lock-password').value = ''; $('#lock-error').classList.add('hidden'); refreshBiometricButtons(); return; }
+  // Nota com senha: a barra superior não pode exportar/favoritar/mover
+  // nada antes do desbloqueio (antes essas ações ficavam escondidas
+  // junto com o corpo do editor).
+  $$('.editor-top-tools button').forEach((b) => { b.disabled = locked; });
+  const nbSelLocked = $('#note-notebook');
+  if (nbSelLocked) nbSelLocked.disabled = locked;
+  if (locked) {
+    updateEditorFlagButtons(n);
+    const banner = $('#read-mode-banner');
+    if (banner) banner.classList.add('hidden');
+    setSaveStatus('idle');
+    const status = $('#save-status');
+    if (status) status.textContent = 'Protegida 🔒';
+    $('#lock-password').value = ''; $('#lock-error').classList.add('hidden'); refreshBiometricButtons(); return;
+  }
+  updateReadModeUi();
   // Digitando nesta nota: não sobrescreve título, campos nem conteúdo.
   // (Snapshot da nuvem ou outra renderização não pode apagar o que está
   // sendo escrito; conflito de verdade é tratado pelo banner.)
@@ -1422,10 +1449,14 @@ function renderEditor() {
     renderRichBlocks(ed);
   }
   updateWordStats();
-  $('#btn-favorite').textContent = n.isFavorite ? '★ Favoritado' : '☆ Favoritar';
-  $('#btn-pin').textContent = n.isPinned ? '📌 Fixado' : '📌 Fixar';
+  updateEditorFlagButtons(n);
   $('#btn-archive').textContent = n.isArchived ? '📦 Arquivada — Desarquivar' : '📦 Arquivar';
-  $('#btn-lock').textContent = n.isLocked ? '🔓 Remover senha' : '🔒 Proteger com senha';
+  const lockBtn = $('#btn-lock');
+  lockBtn.textContent = n.isLocked ? '🔓' : '🔒';
+  lockBtn.title = n.isLocked ? 'Remover a senha da nota' : 'Proteger com senha';
+  lockBtn.setAttribute('aria-label', lockBtn.title);
+  const details = $('#note-details');
+  if (details && !keepTyping) details.open = !!(n.recurrence || n.reminderAt || n.wordGoal);
   const trashed = !!n.trashedAt;
   $('#btn-trash').classList.toggle('hidden', trashed);
   $('#btn-restore').classList.toggle('hidden', !trashed);
@@ -1434,6 +1465,8 @@ function renderEditor() {
   $('#btn-move').disabled = trashed;
   $('#btn-export').disabled = trashed;
   $('#btn-export-pdf').disabled = trashed;
+  const exportTrigger = $('#btn-export-dropdown');
+  if (exportTrigger) exportTrigger.disabled = trashed;
   renderNoteTags(n);
   renderEditorExtras(n);
   if (!keepTyping && !state.pendingWrites) setSaveStatus('idle');
@@ -2310,7 +2343,7 @@ let mediaRecorder = null, audioChunks = [];
 async function toggleAudioRecording(btn) {
   if (mediaRecorder && mediaRecorder.state === 'recording') {
     mediaRecorder.stop();
-    btn.classList.remove('recording'); btn.textContent = '🎙️ Áudio';
+    btn.classList.remove('recording'); btn.textContent = '🎙️'; btn.title = 'Gravar áudio'; btn.setAttribute('aria-label', 'Gravar áudio');
     return;
   }
   try {
@@ -2345,7 +2378,7 @@ async function toggleAudioRecording(btn) {
       reader.readAsDataURL(blob);
     };
     mediaRecorder.start();
-    btn.classList.add('recording'); btn.textContent = '⏹️ Parar gravação';
+    btn.classList.add('recording'); btn.textContent = '⏹️'; btn.title = 'Parar gravação'; btn.setAttribute('aria-label', 'Parar gravação');
     toast('Gravando áudio… toque de novo para parar.');
   } catch (e) {
     toast('Não foi possível acessar o microfone. Verifique a permissão do navegador.');
@@ -2710,7 +2743,14 @@ function bindEvents() {
     if (e.key === 'Escape') { closePalette(); closeModal(); closeOverlays(); return; }
     if ($('#app').classList.contains('hidden')) return;
     if (e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); const n = newNote(); openNote(n.id); return; }
-    if (e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); $('#search-input').focus(); return; }
+    if (e.altKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      // A busca mora na coluna da lista: no celular, mostra essa coluna antes.
+      document.body.dataset.mobilePanel = 'list';
+      $('#sidebar').classList.remove('open');
+      $('#search-input').focus();
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'f' && state.openNoteId) { e.preventDefault(); openFindBar(); return; }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (state.openNoteId) saveOpenNote(); }
   });
@@ -3855,6 +3895,11 @@ function updateReadModeUi() {
   if (title) title.readOnly = readMode;
   const btn = $('#btn-read-mode');
   if (btn) btn.textContent = readMode ? '✏️ Editar' : '✓ Concluir';
+  const banner = $('#read-mode-banner');
+  if (banner) banner.classList.toggle('hidden', !readMode);
+  // Etiquetas/prioridade/vencimento continuam visíveis no modo leitura,
+  // mas sem aceitar edição (nem por teclado).
+  $$('#view-editor .editor-meta, #view-editor .note-details-grid').forEach((el) => { el.inert = readMode; });
 }
 let focusMode = false;
 function setFocusMode(on) {
@@ -4669,9 +4714,193 @@ function bindResize(handleId, prefKey, min, max, baseEl) {
   });
 }
 
+
+/* ---------------- distribuição dos botões ----------------
+ * Menus suspensos (modelos da Nova Nota, Exportar e ⋯ Mais), botão
+ * Comandos, Reordenar e faixa do modo leitura. Os botões dentro dos
+ * menus são os mesmos de antes (mesmos IDs e handlers): só mudaram
+ * de lugar, nenhuma ação foi removida. */
+function updateEditorFlagButtons(n) {
+  if (!n) return;
+  const fav = $('#btn-favorite');
+  if (fav) {
+    fav.textContent = n.isFavorite ? '★' : '☆';
+    fav.title = n.isFavorite ? 'Favoritado — toque para desfavoritar' : 'Favoritar';
+    fav.setAttribute('aria-label', fav.title);
+    fav.setAttribute('aria-pressed', String(!!n.isFavorite));
+    fav.classList.toggle('active', !!n.isFavorite);
+  }
+  const pin = $('#btn-pin');
+  if (pin) {
+    pin.textContent = '📌';
+    pin.title = n.isPinned ? 'Fixado no topo — toque para desafixar' : 'Fixar no topo';
+    pin.setAttribute('aria-label', pin.title);
+    pin.setAttribute('aria-pressed', String(!!n.isPinned));
+    pin.classList.toggle('active', !!n.isPinned);
+  }
+}
+function closeDropdownMenus(opts) {
+  const returnFocus = !!(opts && opts.returnFocus);
+  let focusTarget = null;
+  $$('.dropdown-menu').forEach((panel) => {
+    if (panel.classList.contains('hidden')) return;
+    panel.classList.add('hidden');
+    const trigger = document.querySelector('[data-menu-button="' + panel.id + '"]');
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (returnFocus && panel.contains(document.activeElement)) focusTarget = trigger;
+    }
+  });
+  if (focusTarget) focusTarget.focus();
+}
+function buildNewNoteMenu(panel) {
+  panel.innerHTML = '';
+  const heading = document.createElement('div');
+  heading.className = 'dropdown-heading';
+  heading.textContent = 'Nova nota a partir de modelo';
+  panel.appendChild(heading);
+  const addItem = (label, desc, run) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'dropdown-item'; b.setAttribute('role', 'menuitem');
+    const text = document.createElement('span');
+    text.textContent = label;
+    if (desc) {
+      const small = document.createElement('span');
+      small.className = 'menu-item-desc';
+      small.textContent = desc;
+      text.appendChild(small);
+    }
+    b.appendChild(text);
+    b.addEventListener('click', run);
+    panel.appendChild(b);
+    return b;
+  };
+  TEMPLATES.forEach((t) => addItem(t.label, t.desc, () => {
+    const note = newNote({ title: t.title, contentHtml: t.html, contentText: plainTextOf(t.html) });
+    openNote(note.id);
+    toast('Nota criada a partir do modelo.');
+  }));
+  const personal = (typeof personalTemplates !== 'undefined' && Array.isArray(personalTemplates))
+    ? personalTemplates : [];
+  if (personal.length) {
+    const sep = document.createElement('span');
+    sep.className = 'dropdown-sep'; sep.setAttribute('aria-hidden', 'true');
+    panel.appendChild(sep);
+    const ph = document.createElement('div');
+    ph.className = 'dropdown-heading';
+    ph.textContent = 'Meus modelos';
+    panel.appendChild(ph);
+    personal.forEach((t) => addItem(t.label, 'Modelo pessoal', () => {
+      const note = newNote({
+        title: t.title || t.label, contentHtml: t.html || '<p></p>',
+        contentText: plainTextOf(t.html || ''), tags: [...(t.tags || [])]
+      });
+      openNote(note.id);
+      toast('Nota criada a partir do seu modelo.');
+    }));
+  }
+  const sep2 = document.createElement('span');
+  sep2.className = 'dropdown-sep'; sep2.setAttribute('aria-hidden', 'true');
+  panel.appendChild(sep2);
+  addItem('🏠 Ver modelos na tela inicial', '', () => goView('home'));
+}
+function initButtonLayout() {
+  const on = (id, event, fn) => { const el = $(id); if (el) el.addEventListener(event, fn); };
+  on('#btn-commands', 'click', () => openPalette());
+  on('#btn-enable-edit', 'click', () => setReadMode(false));
+  on('#btn-reorder', 'click', () => {
+    if (state.sort === 'manual') {
+      state.sort = 'updated';
+      const sel = $('#sort-select'); if (sel) sel.value = 'updated';
+      renderList();
+      toast('Ordenação voltou para “Mais recentes”.');
+      return;
+    }
+    if (!canReorderList()) {
+      toast('Para reordenar, limpe a busca e os filtros e saia da lixeira e das arquivadas.');
+      return;
+    }
+    state.sort = 'manual';
+    const sel = $('#sort-select'); if (sel) sel.value = 'manual';
+    renderList();
+    toast('Arraste as notas pela alça ⋮⋮ ou use as setinhas ▲▼ para mudar a ordem.');
+  });
+
+  $$('[data-menu-button]').forEach((trigger) => {
+    const panel = document.getElementById(trigger.dataset.menuButton);
+    if (!panel) return;
+    const openMenu = (focusFirst) => {
+      const wasOpen = !panel.classList.contains('hidden');
+      if (wasOpen && focusFirst) {
+        const first = panel.querySelector('.dropdown-item:not(:disabled):not(.hidden)');
+        if (first) first.focus();
+        return;
+      }
+      closeDropdownMenus();
+      if (wasOpen) return;
+      if (panel.id === 'menu-new-note') buildNewNoteMenu(panel);
+      panel.classList.remove('hidden');
+      trigger.setAttribute('aria-expanded', 'true');
+      if (focusFirst) {
+        const first = panel.querySelector('.dropdown-item:not(:disabled):not(.hidden)');
+        if (first) setTimeout(() => first.focus(), 20);
+      }
+    };
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMenu(false);
+    });
+    trigger.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); openMenu(true); }
+    });
+    panel.addEventListener('click', (e) => {
+      const item = e.target.closest ? e.target.closest('.dropdown-item') : null;
+      if (!item || item.disabled) return;
+      if (item.dataset.clickTarget) {
+        const target = document.getElementById(item.dataset.clickTarget);
+        closeDropdownMenus();
+        if (target) target.click();
+        return;
+      }
+      // Fecha depois que o handler do próprio botão já rodou (este
+      // ouvinte fica no painel e recebe o clique por último). Se a ação
+      // abriu uma janela, o foco volta para o botão do menu ao fechar,
+      // não para o item que acabou de sumir.
+      closeDropdownMenus();
+      if (typeof lastFocusedBeforeModal !== 'undefined' && lastFocusedBeforeModal &&
+          panel.contains(lastFocusedBeforeModal)) {
+        lastFocusedBeforeModal = trigger;
+      }
+    });
+    panel.addEventListener('keydown', (e) => {
+      const items = Array.from(panel.querySelectorAll('.dropdown-item:not(:disabled):not(.hidden)'))
+        .filter((el) => el.offsetParent !== null);
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); (items[idx + 1] || items[0]).focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); (items[idx - 1] || items[items.length - 1]).focus(); }
+      else if (e.key === 'Home') { e.preventDefault(); items[0].focus(); }
+      else if (e.key === 'End') { e.preventDefault(); items[items.length - 1].focus(); }
+      else if (e.key === 'Tab') closeDropdownMenus();
+    });
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest || !e.target.closest('.menu-wrap')) closeDropdownMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = document.querySelector('.dropdown-menu:not(.hidden)');
+    if (!open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeDropdownMenus({ returnFocus: true });
+  }, true);
+}
+
 /* ---------------- ligação dos extras ---------------- */
 function initExtras() {
   applyPrefs();
+  initButtonLayout();
   const on = (id, event, fn) => { const el = $(id); if (el) el.addEventListener(event, fn); };
   on('#btn-daily-note', 'click', openDailyNote);
   on('#btn-stats', 'click', openStatsModal);
@@ -4714,12 +4943,20 @@ function initExtras() {
     prefs.listMode = prefs.listMode === 'list' ? 'grid' : prefs.listMode === 'grid' ? 'compact' : 'list';
     savePrefs();
     const b = $('#btn-list-mode');
-    if (b) b.textContent = prefs.listMode === 'grid' ? '▦' : prefs.listMode === 'compact' ? '☰' : '▤';
+    if (b) {
+      b.textContent = prefs.listMode === 'grid' ? '▦' : prefs.listMode === 'compact' ? '☰' : '▤';
+      b.title = 'Exibição da lista: ' + (prefs.listMode === 'grid' ? 'grade de cartões' : prefs.listMode === 'compact' ? 'compacta (só títulos)' : 'normal') + '. Toque para mudar';
+      b.setAttribute('aria-label', b.title);
+    }
     renderList();
     toast('Lista em modo ' + (prefs.listMode === 'grid' ? 'grade de cartões' : prefs.listMode === 'compact' ? 'compacto (só títulos)' : 'normal') + '.');
   });
   const listModeBtn = $('#btn-list-mode');
-  if (listModeBtn) listModeBtn.textContent = prefs.listMode === 'grid' ? '▦' : prefs.listMode === 'compact' ? '☰' : '▤';
+  if (listModeBtn) {
+    listModeBtn.textContent = prefs.listMode === 'grid' ? '▦' : prefs.listMode === 'compact' ? '☰' : '▤';
+    listModeBtn.title = 'Exibição da lista: ' + (prefs.listMode === 'grid' ? 'grade de cartões' : prefs.listMode === 'compact' ? 'compacta (só títulos)' : 'normal') + '. Toque para mudar';
+    listModeBtn.setAttribute('aria-label', listModeBtn.title);
+  }
 
   // Editor: atalhos de escrita, links internos, voltar ao topo.
   const ed = $('#note-editor');

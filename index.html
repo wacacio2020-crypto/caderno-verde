@@ -59,41 +59,40 @@
     <!-- Coluna 1: barra lateral -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-brand">
-        <span class="brand-icon">📗</span>
+        <span class="brand-icon" aria-hidden="true">📗</span>
         <span class="brand-name">Caderno Verde</span>
-        <button id="btn-close-menu" class="btn-close-menu" type="button" aria-label="Fechar menu">✕</button>
+        <div class="sidebar-top-actions">
+          <button id="btn-install" class="icon-btn sidebar-icon-btn hidden" type="button" title="Instalar aplicativo" aria-label="Instalar aplicativo">📲</button>
+          <button id="btn-shortcuts" class="icon-btn sidebar-icon-btn" type="button" title="Guia de atalhos" aria-label="Guia de atalhos">⌨️</button>
+          <button id="btn-settings" class="icon-btn sidebar-icon-btn" type="button" title="Configurações e aparência" aria-label="Configurações e aparência">⚙️</button>
+          <button id="btn-close-menu" class="btn-close-menu icon-btn sidebar-icon-btn" type="button" title="Fechar menu" aria-label="Fechar menu">✕</button>
+        </div>
       </div>
 
-      <div class="user-chip" id="user-chip">
-        <img id="user-photo" class="user-photo hidden" alt="" referrerpolicy="no-referrer">
-        <span id="user-name" class="user-name"></span>
-        <button id="btn-logout" class="btn-logout" type="button" title="Sair">Sair</button>
+      <div class="new-note-split">
+        <button id="btn-new-note" class="btn-new" type="button">+ Nova nota</button>
+        <div class="menu-wrap">
+          <button id="btn-new-note-menu" class="btn-new-menu" type="button" title="Nova nota a partir de modelo" aria-label="Nova nota a partir de modelo" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-new-note">▾</button>
+          <div id="menu-new-note" class="dropdown-menu dropdown-menu-left hidden" role="menu" aria-label="Modelos de nota"></div>
+        </div>
       </div>
-
-      <div class="sync-status" id="sync-status" role="status">Carregando…</div>
-      <div class="net-status" id="net-status" role="status">● Online</div>
-      <div class="notes-total" id="notes-total" role="status">🗒️ 0 notas</div>
-
-      <div class="search-box">
-        <input id="search-input" type="search" placeholder="Buscar notas, tags… (Alt+B)" aria-label="Buscar notas">
-        <button id="btn-save-search" class="btn-mini hidden" type="button" title="Salvar esta busca na barra lateral">⭐ Salvar busca</button>
+      <div class="sidebar-quick-actions">
+        <button id="btn-daily-note" class="btn-ghost" type="button">📅 Nota de Hoje</button>
+        <button id="btn-commands" class="btn-ghost" type="button" title="Paleta de comandos (Ctrl+K)">⌘ Comandos</button>
       </div>
-
-      <button id="btn-new-note" class="btn-new" type="button">+ Nova nota</button>
-      <button id="btn-daily-note" class="btn-ghost btn-block" type="button">📅 Nota de Hoje</button>
 
       <nav class="nav" aria-label="Navegação principal">
-        <button class="nav-item" data-view="home" type="button">🏠 Início</button>
-        <button class="nav-item" data-view="inbox" type="button">📥 Caixa de entrada</button>
-        <button class="nav-item" data-view="tasks" type="button">✅ Tarefas</button>
-        <button class="nav-item" data-view="alltasks" type="button">☑ Todas as tarefas</button>
-        <button class="nav-item" data-view="kanban" type="button">🗂️ Kanban</button>
-        <button class="nav-item" data-view="favorites" type="button">⭐ Favoritos</button>
-        <button class="nav-item" data-view="archived" type="button">📦 Arquivadas</button>
-        <button class="nav-item" data-view="recent" type="button">🕒 Recentes</button>
-        <button class="nav-item" data-view="deadlines" type="button">⏰ Prazos</button>
-        <button class="nav-item" data-view="reminders" type="button">🔔 Lembretes</button>
-        <button class="nav-item" data-view="trash" type="button">🗑️ Lixeira</button>
+        <button class="nav-item" data-view="home" type="button"><span class="nav-label">🏠 Início</span><span class="count"></span></button>
+        <button class="nav-item" data-view="inbox" type="button"><span class="nav-label">📥 Caixa de entrada</span><span class="count"></span></button>
+        <button class="nav-item" data-view="tasks" type="button"><span class="nav-label">✅ Tarefas</span><span class="count"></span></button>
+        <button class="nav-item" data-view="alltasks" type="button"><span class="nav-label">☑ Todas as tarefas</span><span class="count"></span></button>
+        <button class="nav-item" data-view="kanban" type="button"><span class="nav-label">🗂️ Kanban</span><span class="count"></span></button>
+        <button class="nav-item" data-view="favorites" type="button"><span class="nav-label">⭐ Favoritos</span><span class="count"></span></button>
+        <button class="nav-item" data-view="archived" type="button"><span class="nav-label">📦 Arquivadas</span><span class="count"></span></button>
+        <button class="nav-item" data-view="recent" type="button"><span class="nav-label">🕒 Recentes</span><span class="count"></span></button>
+        <button class="nav-item" data-view="deadlines" type="button"><span class="nav-label">⏰ Prazos</span><span class="count"></span></button>
+        <button class="nav-item" data-view="reminders" type="button"><span class="nav-label">🔔 Lembretes</span><span class="count"></span></button>
+        <button class="nav-item" data-view="trash" type="button"><span class="nav-label">🗑️ Lixeira</span><span class="count"></span></button>
       </nav>
 
       <div class="sidebar-section hidden" id="saved-searches-section">
@@ -141,17 +140,26 @@
         <div id="tag-list" class="tag-list"></div>
       </div>
 
-      <div class="sidebar-section sidebar-tools">
-        <button id="btn-install" class="btn-ghost btn-block hidden" type="button">📲 Instalar aplicativo</button>
-        <button id="btn-backup" class="btn-ghost btn-block" type="button">💾 Backup de todas as notas</button>
-        <button id="btn-graph" class="btn-ghost btn-block" type="button">🕸️ Grafo de notas</button>
-        <button id="btn-stats" class="btn-ghost btn-block" type="button">📊 Estatísticas e calendário</button>
-        <button id="btn-flashcards" class="btn-ghost btn-block" type="button">🃏 Revisão (flashcards)</button>
-        <button id="btn-clipboard-note" class="btn-ghost btn-block" type="button">📋 Nova nota da área de transferência</button>
-        <button id="btn-import" class="btn-ghost btn-block" type="button">📥 Importar (Evernote / backup / arquivos)</button>
-        <input id="import-file" type="file" accept=".enex,.xml,.json,.zip,.md,.markdown,.txt,.html,.htm" multiple class="hidden" aria-label="Arquivos para importar">
-        <button id="btn-shortcuts" class="btn-ghost btn-block" type="button">⌨️ Guia de atalhos</button>
-        <button id="btn-settings" class="btn-ghost btn-block" type="button">⚙️ Configurações e aparência</button>
+      <div class="sidebar-footer">
+        <div class="sidebar-tools" aria-label="Ferramentas do caderno">
+          <button id="btn-import" class="btn-ghost" type="button" title="Importar (Evernote / backup / arquivos)">📥 Importar</button>
+          <button id="btn-backup" class="btn-ghost" type="button" title="Backup de todas as notas">💾 Backup</button>
+          <button id="btn-graph" class="btn-ghost" type="button" title="Grafo de notas">🕸️ Grafo</button>
+          <button id="btn-stats" class="btn-ghost" type="button" title="Estatísticas e calendário">📊 Estatísticas</button>
+          <button id="btn-flashcards" class="btn-ghost" type="button" title="Revisão (flashcards)">🃏 Revisão</button>
+          <button id="btn-clipboard-note" class="btn-ghost" type="button" title="Nova nota da área de transferência">📋 Colar nota</button>
+          <input id="import-file" type="file" accept=".enex,.xml,.json,.zip,.md,.markdown,.txt,.html,.htm" multiple class="hidden" aria-label="Arquivos para importar">
+        </div>
+        <div class="sidebar-status">
+          <div class="notes-total" id="notes-total" role="status">🗒️ 0 notas</div>
+          <div class="sync-status" id="sync-status" role="status">Carregando…</div>
+          <div class="net-status" id="net-status" role="status">● Online</div>
+        </div>
+        <div class="user-chip" id="user-chip">
+          <img id="user-photo" class="user-photo hidden" alt="" referrerpolicy="no-referrer">
+          <span id="user-name" class="user-name"></span>
+          <button id="btn-logout" class="btn-logout" type="button" title="Sair da conta">Sair</button>
+        </div>
       </div>
     </aside>
 
@@ -160,9 +168,22 @@
     <!-- Coluna 2: lista de notas -->
     <section id="list-pane" class="list-pane" aria-label="Lista de notas">
       <div class="list-header">
-        <h2 id="list-title">Notas</h2>
-        <span id="list-count" class="list-count" role="status"></span>
-        <div class="list-tools">
+        <div class="list-head-row">
+          <h2 id="list-title">Notas</h2>
+          <span id="list-count" class="list-count" role="status"></span>
+          <div class="list-head-actions">
+            <button id="btn-list-mode" class="icon-btn" type="button" title="Mudar exibição da lista (lista, grade, compacta)" aria-label="Mudar exibição da lista">▦</button>
+            <button id="btn-new-note-2" class="btn-primary btn-small list-new-note" type="button" title="Nova nota (Alt+N)">+ Nova</button>
+          </div>
+        </div>
+        <div class="search-box">
+          <input id="search-input" type="search" placeholder="Buscar notas, tags… (Alt+B)" aria-label="Buscar notas">
+          <button id="btn-save-search" class="icon-btn save-search-btn hidden" type="button" title="Salvar esta busca na barra lateral" aria-label="Salvar esta busca na barra lateral">⭐</button>
+        </div>
+      </div>
+      <div id="filter-chips" class="filter-chips" role="group" aria-label="Filtros rápidos"></div>
+      <div class="list-controls">
+        <label class="sort-control"><span aria-hidden="true">↕</span>
           <select id="sort-select" aria-label="Ordenar notas">
             <option value="updated">Mais recentes</option>
             <option value="title">Por título</option>
@@ -171,12 +192,10 @@
             <option value="manual">Ordem manual</option>
             <option value="stale">Menos recentes primeiro</option>
           </select>
-          <button id="btn-list-mode" class="btn-ghost btn-small" type="button" title="Mudar exibição da lista (lista, grade, compacta)">▦</button>
-          <button id="btn-select-mode" class="btn-ghost btn-small" type="button" title="Selecionar várias notas de uma vez">☑ Selecionar</button>
-          <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
-        </div>
+        </label>
+        <button id="btn-select-mode" class="btn-ghost btn-small" type="button" title="Selecionar várias notas de uma vez">☑ Selecionar</button>
+        <button id="btn-reorder" class="btn-ghost btn-small" type="button" title="Reordenar arrastando as notas pela alça ⋮⋮">⇅ Reordenar</button>
       </div>
-      <div id="filter-chips" class="filter-chips" role="group" aria-label="Filtros rápidos"></div>
       <div id="list-progress" class="list-progress hidden"></div>
       <div id="batch-bar" class="batch-bar hidden">
         <span id="batch-count" role="status">0 selecionadas</span>
@@ -236,17 +255,59 @@
       <!-- Editor -->
       <section id="view-editor" class="view hidden">
         <div class="editor-top">
-          <button id="btn-back" class="btn-ghost" type="button">← Voltar</button>
-          <div class="editor-top-tools">
-            <button id="btn-find" class="btn-ghost btn-small" type="button" title="Localizar e substituir (Ctrl+F)">🔍 Localizar</button>
-            <button id="btn-toc" class="btn-ghost btn-small" type="button" title="Índice da nota">☰ Índice</button>
-            <button id="btn-speak" class="btn-ghost btn-small" type="button" title="Ouvir a nota em voz alta">🔊 Ouvir</button>
-            <button id="btn-slides" class="btn-ghost btn-small" type="button" title="Apresentar como slides">📽️ Slides</button>
-            <button id="btn-compare" class="btn-ghost btn-small" type="button" title="Comparar com outra nota">◫ Comparar</button>
-            <button id="btn-focus" class="btn-ghost btn-small" type="button" title="Modo foco com cronômetro">🎯 Foco</button>
-            <button id="btn-read-mode" class="btn-primary btn-small" type="button" title="Travar a edição para ler sem apagar nada">✓ Concluir</button>
+          <div class="editor-top-left">
+            <button id="btn-back" class="icon-btn" type="button" title="Voltar para a lista" aria-label="Voltar para a lista">←</button>
+            <select id="note-notebook" aria-label="Caderno da nota"></select>
+            <span id="save-status" class="save-status" role="status">Salvo</span>
           </div>
-          <span id="save-status" class="save-status" role="status"></span>
+          <div class="editor-top-tools" role="toolbar" aria-label="Ações da nota">
+            <button id="btn-read-mode" class="btn-primary btn-small editor-primary-action" type="button" title="Travar a edição para ler sem apagar nada">✓ Concluir</button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button id="btn-favorite" class="icon-btn" type="button" title="Favoritar" aria-label="Favoritar" aria-pressed="false">☆</button>
+            <button id="btn-pin" class="icon-btn" type="button" title="Fixar no topo" aria-label="Fixar no topo" aria-pressed="false">📌</button>
+            <button id="btn-lock" class="icon-btn" type="button" title="Proteger com senha" aria-label="Proteger com senha">🔒</button>
+            <span class="tb-sep editor-optional-action" aria-hidden="true"></span>
+            <button id="btn-find" class="icon-btn editor-optional-action" type="button" title="Localizar e substituir (Ctrl+F)" aria-label="Localizar e substituir">🔍</button>
+            <button id="btn-toc" class="icon-btn editor-optional-action" type="button" title="Índice da nota" aria-label="Índice da nota">☰</button>
+            <button id="btn-focus" class="icon-btn editor-optional-action" type="button" title="Modo foco com cronômetro" aria-label="Modo foco com cronômetro">🎯</button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <div class="menu-wrap">
+              <button id="btn-export-dropdown" class="btn-ghost btn-small export-trigger" type="button" title="Exportar esta nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-export"><span class="export-label">⬇ Exportar</span><span aria-hidden="true">▾</span></button>
+              <div id="menu-export" class="dropdown-menu hidden" role="menu" aria-label="Exportar nota">
+                <button id="btn-export" class="dropdown-item" type="button" role="menuitem">⬇ Markdown (.md)</button>
+                <button id="btn-export-pdf" class="dropdown-item" type="button" role="menuitem">🖨️ PDF / Imprimir</button>
+                <span class="dropdown-sep" aria-hidden="true"></span>
+                <button id="btn-export-menu" class="dropdown-item" type="button" role="menuitem">⬇ Mais exportações…</button>
+              </div>
+            </div>
+            <div class="menu-wrap">
+              <button id="btn-editor-more" class="icon-btn" type="button" title="Mais ações da nota" aria-label="Mais ações da nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-editor-more">⋯</button>
+              <div id="menu-editor-more" class="dropdown-menu hidden" role="menu" aria-label="Mais ações da nota">
+                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-find">🔍 Localizar e substituir</button>
+                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-toc">☰ Índice da nota</button>
+                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-focus">🎯 Modo foco</button>
+                <span class="dropdown-sep mobile-only-menu-item" aria-hidden="true"></span>
+                <button id="btn-speak" class="dropdown-item" type="button" role="menuitem">🔊 Ouvir a nota</button>
+                <button id="btn-slides" class="dropdown-item" type="button" role="menuitem">📽️ Apresentar como slides</button>
+                <button id="btn-compare" class="dropdown-item" type="button" role="menuitem">◫ Comparar com outra nota</button>
+                <span class="dropdown-sep" aria-hidden="true"></span>
+                <button id="btn-versions" class="dropdown-item" type="button" role="menuitem">🕘 Versões</button>
+                <button id="btn-archive" class="dropdown-item" type="button" role="menuitem">📦 Arquivar</button>
+                <button id="btn-duplicate" class="dropdown-item" type="button" role="menuitem">⧉ Duplicar</button>
+                <button id="btn-move" class="dropdown-item" type="button" role="menuitem">📂 Mover para outro caderno</button>
+                <button id="btn-save-template" class="dropdown-item" type="button" role="menuitem">🧩 Salvar como modelo</button>
+                <button id="btn-share-note" class="dropdown-item" type="button" role="menuitem">📤 Compartilhar</button>
+                <span class="dropdown-sep" aria-hidden="true"></span>
+                <button id="btn-restore" class="dropdown-item hidden" type="button" role="menuitem">↩ Restaurar da lixeira</button>
+                <button id="btn-delete-forever" class="dropdown-item dropdown-danger hidden" type="button" role="menuitem">🗑️ Excluir para sempre</button>
+              </div>
+            </div>
+            <button id="btn-trash" class="icon-btn icon-danger" type="button" title="Mover para a lixeira" aria-label="Mover para a lixeira">🗑️</button>
+          </div>
+        </div>
+        <div id="read-mode-banner" class="read-mode-banner hidden" role="status">
+          <span>🔒 <strong>Modo leitura ativado</strong> — texto protegido contra toques acidentais.</span>
+          <button id="btn-enable-edit" class="btn-primary btn-small" type="button">✏️ Habilitar edição</button>
         </div>
         <div id="conflict-banner" class="conflict-banner hidden" role="alert">
           <span>⚠️ Esta nota mudou em outro aparelho enquanto você escrevia. O que você está digitando <strong>não</strong> foi apagado.</span>
@@ -264,8 +325,8 @@
         <div id="find-bar" class="find-bar hidden">
           <input id="find-input" type="search" placeholder="Localizar na nota…" aria-label="Localizar na nota">
           <span id="find-count" class="muted" role="status"></span>
-          <button id="btn-find-prev" class="btn-ghost btn-small" type="button" title="Anterior">↑</button>
-          <button id="btn-find-next" class="btn-ghost btn-small" type="button" title="Próximo">↓</button>
+          <button id="btn-find-prev" class="btn-ghost btn-small" type="button" title="Anterior" aria-label="Ocorrência anterior">↑</button>
+          <button id="btn-find-next" class="btn-ghost btn-small" type="button" title="Próximo" aria-label="Próxima ocorrência">↓</button>
           <input id="replace-input" type="text" placeholder="Substituir por…" aria-label="Substituir por">
           <button id="btn-replace-one" class="btn-ghost btn-small" type="button">Substituir</button>
           <button id="btn-replace-all" class="btn-ghost btn-small" type="button">Substituir todos</button>
@@ -285,89 +346,98 @@
         <div id="editor-body">
           <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
           <div class="editor-meta">
-            <label>Caderno
-              <select id="note-notebook"></select>
-            </label>
-            <label>Prioridade
-              <select id="note-priority">
-                <option value="">Sem prioridade</option>
-                <option value="high">🔴 Alta</option>
-                <option value="medium">🟡 Média</option>
-                <option value="low">🟢 Baixa</option>
-              </select>
-            </label>
-            <label>Vencimento
-              <input id="note-due" type="date">
-            </label>
-            <label>Repetir
-              <select id="note-recurrence">
-                <option value="">Não repete</option>
-                <option value="weekly">Semanal</option>
-                <option value="monthly">Mensal</option>
-              </select>
-            </label>
-            <label>Lembrete
-              <input id="note-reminder" type="datetime-local">
-            </label>
-            <label>Meta de palavras
-              <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
-            </label>
-            <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
-            <span id="reminder-badge" class="reminder-badge hidden"></span>
+            <div class="tag-editor">
+              <span id="note-tags"></span>
+              <input id="tag-input" type="text" placeholder="+ etiqueta (ex.: #trabalho)" aria-label="Adicionar etiqueta">
+            </div>
+            <div class="editor-meta-main">
+              <label>Prioridade
+                <select id="note-priority">
+                  <option value="">Normal</option>
+                  <option value="high">🔴 Alta</option>
+                  <option value="medium">🟡 Média</option>
+                  <option value="low">🟢 Baixa</option>
+                </select>
+              </label>
+              <label>Vencimento
+                <input id="note-due" type="date">
+              </label>
+              <span id="reminder-badge" class="reminder-badge hidden"></span>
+            </div>
           </div>
+          <details id="note-details" class="note-details">
+            <summary>Mais detalhes da nota</summary>
+            <div class="note-details-grid">
+              <label>Repetir
+                <select id="note-recurrence">
+                  <option value="">Não repete</option>
+                  <option value="weekly">Semanal</option>
+                  <option value="monthly">Mensal</option>
+                </select>
+              </label>
+              <label>Lembrete
+                <input id="note-reminder" type="datetime-local">
+              </label>
+              <label>Meta de palavras
+                <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
+              </label>
+              <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
+            </div>
+          </details>
+          <div id="tag-suggestions" class="tag-suggestions"></div>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
-            <button data-cmd="undo" type="button" title="Desfazer (Ctrl+Z)">↩</button>
-            <button data-cmd="redo" type="button" title="Refazer (Ctrl+Y)">↪</button>
+            <button data-cmd="undo" type="button" title="Desfazer (Ctrl+Z)" aria-label="Desfazer (Ctrl+Z)">↩</button>
+            <button data-cmd="redo" type="button" title="Refazer (Ctrl+Y)" aria-label="Refazer (Ctrl+Y)">↪</button>
             <span class="tb-sep"></span>
-            <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
-            <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
-            <button data-cmd="formatBlock:h3" type="button" title="Subtítulo">H3</button>
-            <button data-cmd="formatBlock:p" type="button" title="Texto normal">P</button>
+            <button data-cmd="formatBlock:h1" type="button" title="Título grande" aria-label="Título grande">H1</button>
+            <button data-cmd="formatBlock:h2" type="button" title="Título" aria-label="Título">H2</button>
+            <button data-cmd="formatBlock:h3" type="button" title="Subtítulo" aria-label="Subtítulo">H3</button>
+            <button data-cmd="formatBlock:p" type="button" title="Texto normal" aria-label="Texto normal">P</button>
             <span class="tb-sep"></span>
-            <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)"><b>B</b></button>
-            <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)"><i>I</i></button>
-            <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)"><u>U</u></button>
-            <button data-cmd="strikeThrough" type="button" title="Tachado"><s>S</s></button>
+            <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)" aria-label="Negrito (Ctrl+B)"><b>B</b></button>
+            <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)" aria-label="Itálico (Ctrl+I)"><i>I</i></button>
+            <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)" aria-label="Sublinhado (Ctrl+U)"><u>U</u></button>
+            <button data-cmd="strikeThrough" type="button" title="Tachado" aria-label="Tachado"><s>S</s></button>
             <span class="tb-sep"></span>
-            <button data-cmd="highlight" type="button" title="Marca-texto">🖍 Marca</button>
+            <button data-cmd="highlight" type="button" title="Marca-texto" aria-label="Marca-texto">🖍</button>
             <input id="tb-highlight-color" type="color" value="#fff176" title="Cor do marca-texto" aria-label="Cor do marca-texto">
-            <button data-cmd="textColor" type="button" title="Cor do texto"><span class="tb-color-a">A</span> Cor</button>
+            <button data-cmd="textColor" type="button" title="Cor do texto" aria-label="Cor do texto"><span class="tb-color-a">A</span></button>
             <input id="tb-text-color" type="color" value="#c0392b" title="Escolher cor do texto" aria-label="Escolher cor do texto">
             <span class="tb-sep"></span>
-            <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores">• Lista</button>
-            <button data-cmd="insertOrderedList" type="button" title="Lista numerada">1. Lista</button>
-            <button data-cmd="checklist" type="button" title="Lista de tarefas">☑ Tarefas</button>
+            <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores" aria-label="Lista com marcadores">•</button>
+            <button data-cmd="insertOrderedList" type="button" title="Lista numerada" aria-label="Lista numerada">1.</button>
+            <button data-cmd="checklist" type="button" title="Lista de tarefas" aria-label="Lista de tarefas">☑</button>
             <span class="tb-sep"></span>
-            <button data-cmd="justifyLeft" type="button" title="Alinhar à esquerda">Esq</button>
-            <button data-cmd="justifyCenter" type="button" title="Centralizar">Centro</button>
-            <button data-cmd="justifyRight" type="button" title="Alinhar à direita">Dir</button>
-            <button data-cmd="justifyFull" type="button" title="Justificar">Just</button>
-            <button data-cmd="outdent" type="button" title="Diminuir recuo">⇤</button>
-            <button data-cmd="indent" type="button" title="Aumentar recuo">⇥</button>
+            <button data-cmd="justifyLeft" type="button" title="Alinhar à esquerda" aria-label="Alinhar à esquerda">Esq</button>
+            <button data-cmd="justifyCenter" type="button" title="Centralizar" aria-label="Centralizar">Centro</button>
+            <button data-cmd="justifyRight" type="button" title="Alinhar à direita" aria-label="Alinhar à direita">Dir</button>
+            <button data-cmd="justifyFull" type="button" title="Justificar" aria-label="Justificar">Just</button>
+            <button data-cmd="outdent" type="button" title="Diminuir recuo" aria-label="Diminuir recuo">⇤</button>
+            <button data-cmd="indent" type="button" title="Aumentar recuo" aria-label="Aumentar recuo">⇥</button>
             <span class="tb-sep"></span>
-            <button data-cmd="subscript" type="button" title="Subscrito">x₂</button>
-            <button data-cmd="superscript" type="button" title="Sobrescrito">x²</button>
+            <button data-cmd="subscript" type="button" title="Subscrito" aria-label="Subscrito">x₂</button>
+            <button data-cmd="superscript" type="button" title="Sobrescrito" aria-label="Sobrescrito">x²</button>
             <span class="tb-sep"></span>
-            <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
-            <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
-            <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
-            <button data-cmd="noteLink" type="button" title="Link para outra nota">🔗 Nota</button>
-            <button data-cmd="blocks" type="button" title="Inserir bloco (ou digite / no início da linha)">＋ Blocos</button>
-            <button data-cmd="checklistTools" type="button" title="Ferramentas da lista de tarefas">☑✓ Tarefas…</button>
-            <button data-cmd="emoji" type="button" title="Inserir emoji">😀</button>
-            <button data-cmd="image" type="button" title="Inserir imagem">🖼 Imagem</button>
-            <button data-cmd="table" type="button" title="Inserir tabela">▦ Tabela</button>
-            <button data-cmd="insertHorizontalRule" type="button" title="Linha horizontal">― Linha</button>
+            <button data-cmd="formatBlock:blockquote" type="button" title="Citação" aria-label="Citação">❝</button>
+            <button data-cmd="formatBlock:pre" type="button" title="Código" aria-label="Código">&lt;/&gt;</button>
+            <button data-cmd="createLink" type="button" title="Link" aria-label="Link">🔗</button>
+            <button data-cmd="noteLink" type="button" title="Link para outra nota" aria-label="Link para outra nota">📝🔗</button>
+            <button data-cmd="blocks" type="button" title="Inserir bloco (ou digite / no início da linha)" aria-label="Inserir bloco (ou digite / no início da linha)">＋</button>
+            <button data-cmd="checklistTools" type="button" title="Ferramentas da lista de tarefas" aria-label="Ferramentas da lista de tarefas">☑✓</button>
+            <button data-cmd="emoji" type="button" title="Inserir emoji" aria-label="Inserir emoji">😀</button>
+            <button data-cmd="image" type="button" title="Inserir imagem" aria-label="Inserir imagem">🖼</button>
+            <button data-cmd="table" type="button" title="Inserir tabela" aria-label="Inserir tabela">▦</button>
+            <button data-cmd="insertHorizontalRule" type="button" title="Linha horizontal" aria-label="Linha horizontal">―</button>
             <span class="tb-sep"></span>
-            <button data-cmd="math" type="button" title="Fórmula (KaTeX)">∑ Fórmula</button>
-            <button data-cmd="mermaid" type="button" title="Diagrama (Mermaid)">⬢ Diagrama</button>
-            <button id="btn-record-audio" type="button" title="Gravar áudio">🎙️ Áudio</button>
-            <button data-cmd="dictate" type="button" title="Ditar por voz (falar e virar texto)">🎤 Ditar</button>
-            <button data-cmd="draw" type="button" title="Desenhar à mão">✏️ Desenho</button>
-            <button data-cmd="attach" type="button" title="Anexar arquivo (PDF, documento…)">📎 Anexo</button>
-            <button data-cmd="ocr" type="button" title="Ler o texto de uma foto ou print">🔤 Ler foto</button>
+            <button data-cmd="math" type="button" title="Fórmula (KaTeX)" aria-label="Fórmula (KaTeX)">∑</button>
+            <button data-cmd="mermaid" type="button" title="Diagrama (Mermaid)" aria-label="Diagrama (Mermaid)">⬢</button>
+            <button id="btn-record-audio" type="button" title="Gravar áudio" aria-label="Gravar áudio">🎙️</button>
+            <button data-cmd="dictate" type="button" title="Ditar por voz (falar e virar texto)" aria-label="Ditar por voz (falar e virar texto)">🎤</button>
+            <button data-cmd="draw" type="button" title="Desenhar à mão" aria-label="Desenhar à mão">✏️</button>
+            <button data-cmd="attach" type="button" title="Anexar arquivo (PDF, documento…)" aria-label="Anexar arquivo (PDF, documento…)">📎</button>
+            <button data-cmd="ocr" type="button" title="Ler o texto de uma foto ou print" aria-label="Ler o texto de uma foto ou print">🔤</button>
             <span class="tb-sep"></span>
-            <button data-cmd="removeFormat" type="button" title="Limpar formatação">✕ Limpar</button>
+            <button data-cmd="removeFormat" type="button" title="Limpar formatação" aria-label="Limpar formatação">✕</button>
             <input id="tb-image-file" type="file" accept="image/*" hidden>
             <input id="tb-attach-file" type="file" hidden>
             <input id="tb-ocr-file" type="file" accept="image/*" hidden>
@@ -380,31 +450,9 @@
               <span id="goal-label" class="muted"></span>
               <div class="goal-bar"><div id="goal-progress" class="goal-fill"></div></div>
             </div>
-            <div class="tag-editor">
-              <span id="note-tags"></span>
-              <input id="tag-input" type="text" placeholder="+ tag e Enter" aria-label="Adicionar tag">
-            </div>
             <span id="note-dates" class="muted note-dates"></span>
           </div>
-          <div id="tag-suggestions" class="tag-suggestions"></div>
           <div id="backlinks" class="backlinks"></div>
-          <div class="editor-actions">
-            <button id="btn-favorite" class="btn-ghost" type="button">☆ Favoritar</button>
-            <button id="btn-pin" class="btn-ghost" type="button">📌 Fixar</button>
-            <button id="btn-archive" class="btn-ghost" type="button">📦 Arquivar</button>
-            <button id="btn-lock" class="btn-ghost" type="button">🔒 Proteger com senha</button>
-            <button id="btn-versions" class="btn-ghost" type="button">🕘 Versões</button>
-            <button id="btn-duplicate" class="btn-ghost" type="button">⧉ Duplicar</button>
-            <button id="btn-move" class="btn-ghost" type="button">📂 Mover para outro caderno</button>
-            <button id="btn-export" class="btn-ghost" type="button">⬇ Markdown</button>
-            <button id="btn-export-pdf" class="btn-ghost" type="button">🖨️ PDF / Imprimir</button>
-            <button id="btn-export-menu" class="btn-ghost" type="button">⬇ Mais exportações…</button>
-            <button id="btn-save-template" class="btn-ghost" type="button">🧩 Salvar como modelo</button>
-            <button id="btn-share-note" class="btn-ghost" type="button">📤 Compartilhar</button>
-            <button id="btn-trash" class="btn-danger" type="button">🗑️ Mover para a lixeira</button>
-            <button id="btn-restore" class="btn-primary hidden" type="button">↩ Restaurar da lixeira</button>
-            <button id="btn-delete-forever" class="btn-danger hidden" type="button">Excluir para sempre</button>
-          </div>
         </div>
       </section>
 
