@@ -47,6 +47,7 @@
       <input id="pin-input" class="pin-input" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN">
       <p id="pin-error" class="login-error hidden" role="alert"></p>
       <button id="btn-pin-unlock" class="btn-primary btn-block" type="button">Desbloquear</button>
+      <button id="btn-pin-biometric" class="btn-ghost btn-block hidden" type="button">👆 Desbloquear com digital / rosto</button>
       <button id="btn-pin-forgot" class="btn-link" type="button">Esqueci o PIN (remover o PIN deste aparelho)</button>
     </div>
   </div>
@@ -74,10 +75,11 @@
       <div class="notes-total" id="notes-total" role="status">🗒️ 0 notas</div>
 
       <div class="search-box">
-        <input id="search-input" type="search" placeholder="Buscar notas, tags… (Ctrl+K)" aria-label="Buscar notas">
+        <input id="search-input" type="search" placeholder="Buscar notas, tags… (Alt+B)" aria-label="Buscar notas">
       </div>
 
       <button id="btn-new-note" class="btn-new" type="button">+ Nova nota</button>
+      <button id="btn-daily-note" class="btn-ghost btn-block" type="button">📅 Nota de Hoje</button>
 
       <nav class="nav" aria-label="Navegação principal">
         <button class="nav-item" data-view="home" type="button">🏠 Início</button>
@@ -86,6 +88,8 @@
         <button class="nav-item" data-view="kanban" type="button">🗂️ Kanban</button>
         <button class="nav-item" data-view="favorites" type="button">⭐ Favoritos</button>
         <button class="nav-item" data-view="archived" type="button">📦 Arquivadas</button>
+        <button class="nav-item" data-view="recent" type="button">🕒 Recentes</button>
+        <button class="nav-item" data-view="deadlines" type="button">⏰ Prazos</button>
         <button class="nav-item" data-view="reminders" type="button">🔔 Lembretes</button>
         <button class="nav-item" data-view="trash" type="button">🗑️ Lixeira</button>
       </nav>
@@ -134,11 +138,16 @@
         <button id="btn-install" class="btn-ghost btn-block hidden" type="button">📲 Instalar aplicativo</button>
         <button id="btn-backup" class="btn-ghost btn-block" type="button">💾 Backup de todas as notas</button>
         <button id="btn-graph" class="btn-ghost btn-block" type="button">🕸️ Grafo de notas</button>
-        <button id="btn-import" class="btn-ghost btn-block" type="button">📥 Importar (Evernote / backup)</button>
-        <input id="import-file" type="file" accept=".enex,.xml,.json,.zip" class="hidden" aria-label="Arquivo para importar">
-        <button id="btn-settings" class="btn-ghost btn-block" type="button">⚙️ Configurações</button>
+        <button id="btn-stats" class="btn-ghost btn-block" type="button">📊 Estatísticas e calendário</button>
+        <button id="btn-clipboard-note" class="btn-ghost btn-block" type="button">📋 Nova nota da área de transferência</button>
+        <button id="btn-import" class="btn-ghost btn-block" type="button">📥 Importar (Evernote / backup / arquivos)</button>
+        <input id="import-file" type="file" accept=".enex,.xml,.json,.zip,.md,.markdown,.txt,.html,.htm" multiple class="hidden" aria-label="Arquivos para importar">
+        <button id="btn-shortcuts" class="btn-ghost btn-block" type="button">⌨️ Guia de atalhos</button>
+        <button id="btn-settings" class="btn-ghost btn-block" type="button">⚙️ Configurações e aparência</button>
       </div>
     </aside>
+
+    <div id="resize-sidebar" class="resize-handle" title="Arraste para mudar a largura" aria-hidden="true"></div>
 
     <!-- Coluna 2: lista de notas -->
     <section id="list-pane" class="list-pane" aria-label="Lista de notas">
@@ -152,16 +161,22 @@
             <option value="created">Mais antigas</option>
             <option value="length">Maiores primeiro</option>
             <option value="manual">Ordem manual</option>
+            <option value="stale">Menos recentes primeiro</option>
           </select>
+          <button id="btn-list-mode" class="btn-ghost btn-small" type="button" title="Mudar exibição da lista (lista, grade, compacta)">▦</button>
           <button id="btn-select-mode" class="btn-ghost btn-small" type="button" title="Selecionar várias notas de uma vez">☑ Selecionar</button>
           <button id="btn-new-note-2" class="btn-primary btn-small" type="button">+ Nova nota</button>
         </div>
       </div>
+      <div id="filter-chips" class="filter-chips" role="group" aria-label="Filtros rápidos"></div>
+      <div id="list-progress" class="list-progress hidden"></div>
       <div id="batch-bar" class="batch-bar hidden">
         <span id="batch-count" role="status">0 selecionadas</span>
         <button id="btn-batch-fav" class="btn-ghost btn-small" type="button">⭐ Favoritar</button>
         <button id="btn-batch-move" class="btn-ghost btn-small" type="button">📂 Mover</button>
         <button id="btn-batch-archive" class="btn-ghost btn-small" type="button">📦 Arquivar</button>
+        <button id="btn-batch-merge" class="btn-ghost btn-small" type="button">🧩 Juntar</button>
+        <button id="btn-batch-zip" class="btn-ghost btn-small" type="button">⬇ ZIP</button>
         <button id="btn-batch-trash" class="btn-danger btn-small" type="button">🗑️ Excluir</button>
         <button id="btn-batch-cancel" class="btn-ghost btn-small" type="button">✕ Cancelar</button>
       </div>
@@ -172,8 +187,14 @@
       </div>
       <p id="list-empty" class="muted hidden">Nenhuma nota por aqui ainda.</p>
       <ul id="note-list" class="note-list"></ul>
+      <div id="trash-actions" class="trash-actions hidden">
+        <button id="btn-restore-all" class="btn-primary btn-small" type="button">↩ Restaurar tudo</button>
+        <button id="btn-delete-old-trash" class="btn-ghost btn-small" type="button">Apagar as com mais de 30 dias</button>
+      </div>
       <button id="btn-empty-trash" class="btn-danger hidden" type="button">Esvaziar lixeira</button>
     </section>
+
+    <div id="resize-list" class="resize-handle" title="Arraste para mudar a largura" aria-hidden="true"></div>
 
     <!-- Coluna 3: conteúdo / editor -->
     <main id="editor-pane" class="editor-pane">
@@ -208,7 +229,32 @@
       <section id="view-editor" class="view hidden">
         <div class="editor-top">
           <button id="btn-back" class="btn-ghost" type="button">← Voltar</button>
+          <div class="editor-top-tools">
+            <button id="btn-find" class="btn-ghost btn-small" type="button" title="Localizar e substituir (Ctrl+F)">🔍 Localizar</button>
+            <button id="btn-toc" class="btn-ghost btn-small" type="button" title="Índice da nota">☰ Índice</button>
+            <button id="btn-speak" class="btn-ghost btn-small" type="button" title="Ouvir a nota em voz alta">🔊 Ouvir</button>
+            <button id="btn-slides" class="btn-ghost btn-small" type="button" title="Apresentar como slides">📽️ Slides</button>
+            <button id="btn-compare" class="btn-ghost btn-small" type="button" title="Comparar com outra nota">◫ Comparar</button>
+            <button id="btn-focus" class="btn-ghost btn-small" type="button" title="Modo foco com cronômetro">🎯 Foco</button>
+            <button id="btn-read-mode" class="btn-primary btn-small" type="button" title="Travar a edição para ler sem apagar nada">✓ Concluir</button>
+          </div>
           <span id="save-status" class="save-status" role="status"></span>
+        </div>
+        <div id="pomodoro-bar" class="pomodoro-bar hidden">
+          <span>🍅 Foco: <strong id="pomodoro-time">25:00</strong></span>
+          <button id="btn-pomodoro-toggle" class="btn-primary btn-small" type="button">Começar</button>
+          <button id="btn-pomodoro-reset" class="btn-ghost btn-small" type="button">Reiniciar</button>
+          <button id="btn-focus-exit" class="btn-ghost btn-small" type="button">Sair do foco</button>
+        </div>
+        <div id="find-bar" class="find-bar hidden">
+          <input id="find-input" type="search" placeholder="Localizar na nota…" aria-label="Localizar na nota">
+          <span id="find-count" class="muted" role="status"></span>
+          <button id="btn-find-prev" class="btn-ghost btn-small" type="button" title="Anterior">↑</button>
+          <button id="btn-find-next" class="btn-ghost btn-small" type="button" title="Próximo">↓</button>
+          <input id="replace-input" type="text" placeholder="Substituir por…" aria-label="Substituir por">
+          <button id="btn-replace-one" class="btn-ghost btn-small" type="button">Substituir</button>
+          <button id="btn-replace-all" class="btn-ghost btn-small" type="button">Substituir todos</button>
+          <button id="btn-find-close" class="btn-ghost btn-small" type="button" aria-label="Fechar localizar">✕</button>
         </div>
 
         <div id="note-locked" class="note-locked hidden">
@@ -218,6 +264,7 @@
           <input id="lock-password" type="password" placeholder="Senha da nota" autocomplete="off">
           <p id="lock-error" class="login-error hidden" role="alert"></p>
           <button id="btn-unlock-note" class="btn-primary" type="button">Desbloquear nota</button>
+          <button id="btn-unlock-biometric" class="btn-ghost hidden" type="button">👆 Desbloquear com digital / rosto</button>
         </div>
 
         <div id="editor-body">
@@ -250,6 +297,7 @@
             <label>Meta de palavras
               <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
             </label>
+            <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
             <span id="reminder-badge" class="reminder-badge hidden"></span>
           </div>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
@@ -288,6 +336,10 @@
             <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
             <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
             <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
+            <button data-cmd="noteLink" type="button" title="Link para outra nota">🔗 Nota</button>
+            <button data-cmd="blocks" type="button" title="Inserir bloco (ou digite / no início da linha)">＋ Blocos</button>
+            <button data-cmd="checklistTools" type="button" title="Ferramentas da lista de tarefas">☑✓ Tarefas…</button>
+            <button data-cmd="emoji" type="button" title="Inserir emoji">😀</button>
             <button data-cmd="image" type="button" title="Inserir imagem">🖼 Imagem</button>
             <button data-cmd="table" type="button" title="Inserir tabela">▦ Tabela</button>
             <button data-cmd="insertHorizontalRule" type="button" title="Linha horizontal">― Linha</button>
@@ -311,7 +363,10 @@
               <span id="note-tags"></span>
               <input id="tag-input" type="text" placeholder="+ tag e Enter" aria-label="Adicionar tag">
             </div>
+            <span id="note-dates" class="muted note-dates"></span>
           </div>
+          <div id="tag-suggestions" class="tag-suggestions"></div>
+          <div id="backlinks" class="backlinks"></div>
           <div class="editor-actions">
             <button id="btn-favorite" class="btn-ghost" type="button">☆ Favoritar</button>
             <button id="btn-pin" class="btn-ghost" type="button">📌 Fixar</button>
@@ -322,6 +377,8 @@
             <button id="btn-move" class="btn-ghost" type="button">📂 Mover para outro caderno</button>
             <button id="btn-export" class="btn-ghost" type="button">⬇ Markdown</button>
             <button id="btn-export-pdf" class="btn-ghost" type="button">🖨️ PDF / Imprimir</button>
+            <button id="btn-export-menu" class="btn-ghost" type="button">⬇ Mais exportações…</button>
+            <button id="btn-save-template" class="btn-ghost" type="button">🧩 Salvar como modelo</button>
             <button id="btn-trash" class="btn-danger" type="button">🗑️ Mover para a lixeira</button>
             <button id="btn-restore" class="btn-primary hidden" type="button">↩ Restaurar da lixeira</button>
             <button id="btn-delete-forever" class="btn-danger hidden" type="button">Excluir para sempre</button>
@@ -333,7 +390,7 @@
       <section id="editor-empty" class="editor-empty">
         <div class="empty-icon">📗</div>
         <h2>Selecione uma nota</h2>
-        <p class="muted">Escolha uma nota na lista ao lado ou crie uma nova (Ctrl+N).</p>
+        <p class="muted">Escolha uma nota na lista ao lado ou crie uma nova (Alt+N).</p>
         <button id="btn-new-note-3" class="btn-primary" type="button">+ Nova nota</button>
       </section>
     </main>
@@ -356,6 +413,23 @@
         <button id="modal-close" class="btn-ghost btn-small" type="button" aria-label="Fechar">✕</button>
       </div>
       <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="print-header" class="print-header"></div>
+  <button id="btn-top" class="btn-top hidden" type="button" title="Voltar ao topo da nota" aria-label="Voltar ao topo">↑</button>
+  <div id="slash-menu" class="slash-menu hidden" role="menu" aria-label="Inserir bloco"></div>
+  <div id="emoji-picker" class="emoji-picker hidden" role="dialog" aria-label="Escolher emoji"></div>
+  <div id="slides-overlay" class="slides-overlay hidden" role="dialog" aria-label="Apresentação da nota">
+    <div class="slides-top">
+      <span id="slides-count" role="status"></span>
+      <button id="btn-slides-theme" class="btn-ghost btn-small" type="button">Tema claro/escuro</button>
+      <button id="btn-slides-close" class="btn-ghost btn-small" type="button">✕ Fechar (Esc)</button>
+    </div>
+    <div id="slides-body" class="slides-body"></div>
+    <div class="slides-nav">
+      <button id="btn-slides-prev" class="btn-ghost" type="button">← Anterior</button>
+      <button id="btn-slides-next" class="btn-primary" type="button">Próximo →</button>
     </div>
   </div>
 
