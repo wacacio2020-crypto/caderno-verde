@@ -1,0 +1,17 @@
+rules_version = '2';
+
+// Caderno Verde — regras do Firebase Storage (fotos, áudios e anexos).
+// Cada pessoa só lê e escreve dentro da própria pasta: users/{uid}/**
+// Cole este conteúdo em: Firebase Console → Storage → Regras → Publicar.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{uid}/{allPaths=**} {
+      // Só o dono da conta (login Google) acessa os próprios arquivos.
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+    // Qualquer outro caminho: ninguém acessa.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

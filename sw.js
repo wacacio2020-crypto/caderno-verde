@@ -1,9 +1,14 @@
 /* Caderno Verde — Service Worker (PWA)
- * Cache dos arquivos estáticos do app para abrir offline.
- * Não faz cache do Firebase (login/dados sempre vão à rede quando há internet).
+ * - Arquivos do app: cache versionado (trocar a versão força atualização).
+ * - Bibliotecas de CDN (Firebase, KaTeX, Mermaid, JSZip, html2canvas,
+ *   Tesseract): cache em tempo de execução, para abrir offline de verdade.
+ * - Dados/login do Firebase NUNCA vão para o cache (só os arquivos .js).
+ * - Nova versão: o app avisa "nova versão disponível" e só troca quando a
+ *   pessoa toca em atualizar (mensagem SKIP_WAITING).
  */
 'use strict';
-const CACHE_NAME = 'caderno-verde-v1';
+const CACHE_NAME = 'caderno-verde-v2';
+const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
 const ASSETS = [
   './',
   'index.html',
@@ -11,27 +16,63 @@ const ASSETS = [
   'app.js',
   'firebase-config.js',
   'manifest.webmanifest',
-  'icon.svg'
+  'icon.svg',
+  'icon-192.png',
+  'icon-512.png'
 ];
+/* Só bibliotecas conhecidas entram no cache de CDN. */
+const CDN_HOSTS = ['cdn.jsdelivr.net', 'www.gstatic.com'];
+const CDN_PATH_OK = /\.(js|css|woff2?|ttf|png|svg)(\?.*)?$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME)
+      // addAll falha inteiro se um arquivo faltar (ex.: ícones PNG ainda não
+      // subidos): adiciona um a um, ignorando os que derem erro.
+      .then((cache) => Promise.all(ASSETS.map((asset) =>
+        cache.add(asset).catch(() => {}))))
   );
+  // Sem skipWaiting aqui: a troca espera o toque em "Atualizar" no app.
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys
+        .filter((k) => k !== CACHE_NAME && k !== RUNTIME_CACHE)
+        .map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Só intercepta arquivos do próprio site; Firebase/CDNs passam direto.
-  if (url.origin !== self.location.origin || event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET') return;
+
+  // Bibliotecas de CDN: cache primeiro, atualiza em segundo plano.
+  if (CDN_HOSTS.includes(url.hostname) && CDN_PATH_OK.test(url.pathname)) {
+    event.respondWith(
+      caches.open(RUNTIME_CACHE).then((cache) =>
+        cache.match(event.request).then((cached) => {
+          const network = fetch(event.request).then((response) => {
+            if (response && (response.ok || response.type === 'opaque')) {
+              cache.put(event.request, response.clone());
+            }
+            return response;
+          }).catch(() => cached);
+          return cached || network;
+        })
+      )
+    );
+    return;
+  }
+
+  // Arquivos do próprio site.
+  if (url.origin !== self.location.origin) return;
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const network = fetch(event.request).then((response) => {
@@ -41,9 +82,34 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       }).catch(() => cached);
-      // Para a página principal, prefere a rede (para pegar atualizações) com fallback ao cache.
+      // Página principal: rede primeiro (pega atualização), cache de reserva.
       if (event.request.mode === 'navigate') return network.catch(() => cached);
       return cached || network;
+    })
+  );
+});
+
+/* Clique na notificação de lembrete: soneca avisa o app aberto; sem app
+ * aberto, abre o Caderno Verde já com o pedido de soneca na URL. */
+self.addEventListener('notificationclick', (event) => {
+  const data = event.notification.data || {};
+  event.notification.close();
+  const snoozeMin = event.action === 'snooze10' ? 10 : event.action === 'snooze60' ? 60 : 0;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      const open = clients.find((c) => c.url.includes('caderno-verde') || c.url.endsWith('/'));
+      if (snoozeMin && data.noteId) {
+        if (open) {
+          open.postMessage({ type: 'cv-snooze', noteId: data.noteId, minutes: snoozeMin });
+          return open.focus();
+        }
+        return self.clients.openWindow('./index.html?snooze=' + encodeURIComponent(data.noteId) + '&min=' + snoozeMin);
+      }
+      if (open) {
+        if (data.noteId) open.postMessage({ type: 'cv-open-note', noteId: data.noteId });
+        return open.focus();
+      }
+      return self.clients.openWindow('./index.html' + (data.noteId ? '?note=' + encodeURIComponent(data.noteId) : ''));
     })
   );
 });

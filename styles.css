@@ -659,3 +659,181 @@ kbd {
   .tag-suggestions, .btn-top, .code-copy-btn { display: none !important; }
   body.print-hide-done .note-editor ul.checklist li.done { display: none !important; }
 }
+
+/* =====================================================================
+ * Melhorias além do NotaViva (2026-12-11): celular, acessibilidade,
+ * conflito de sincronização, tarefas juntas, flashcards etc.
+ * ===================================================================== */
+
+/* Altura real da tela no celular (a barra do navegador não corta o app) */
+.app, .sidebar, .list-pane, .editor-pane { height: 100vh; height: 100dvh; }
+.login-screen { min-height: 100vh; min-height: 100dvh; }
+
+/* Áreas seguras (notch e barra inferior do aparelho) */
+.sidebar { padding-top: calc(18px + env(safe-area-inset-top)); padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+.editor-pane { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+.toast { bottom: calc(20px + env(safe-area-inset-bottom)); }
+.btn-top { bottom: calc(22px + env(safe-area-inset-bottom)); }
+@media (max-width: 900px) {
+  .editor-pane { padding-top: calc(60px + env(safe-area-inset-top)); }
+  .btn-menu { top: calc(8px + env(safe-area-inset-top)); }
+  /* Campos com fonte de pelo menos 16px: o iPhone não dá zoom ao tocar. */
+  input, select, textarea { font-size: 16px; }
+  .editor-meta select, .editor-meta input { font-size: 16px; }
+  /* Indicação de que a barra de formatação rola para o lado. */
+  .toolbar {
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 92%, transparent);
+            mask-image: linear-gradient(to right, #000 92%, transparent);
+  }
+  .toolbar::-webkit-scrollbar { display: none; }
+}
+
+/* Acessibilidade: foco visível, movimento reduzido, alvos de toque maiores */
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.note-list li:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.move-btn { font-size: 13px; padding: 7px 8px; min-width: 30px; min-height: 28px; }
+.card-btn { font-size: 17px; padding: 6px; min-width: 32px; min-height: 32px; }
+.drag-handle { width: 32px; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+/* Destaque do termo buscado na lista */
+.note-item-title mark, .note-item-snippet mark {
+  background: #ffe082; color: #1d2420; border-radius: 3px; padding: 0 1px;
+}
+
+/* Buscas salvas e hierarquia na barra lateral */
+.saved-searches { display: flex; flex-direction: column; gap: 2px; }
+.saved-search { display: flex; align-items: center; gap: 2px; }
+.saved-search > button:first-child {
+  flex: 1; min-width: 0; text-align: left; background: none; border: none;
+  color: var(--sidebar-text); padding: 7px 10px; border-radius: 8px; font-size: 14px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.saved-search > button:first-child:hover { background: var(--sidebar-2); }
+.saved-search .del { background: none; border: none; color: var(--sidebar-dim); padding: 4px 8px; }
+#btn-save-search { margin-top: 6px; }
+.notebook-list li.sub-notebook { margin-left: 22px; }
+.notebook-list .nb-toggle {
+  background: none; border: none; color: var(--sidebar-dim);
+  padding: 4px 2px; font-size: 12px; flex: none; min-width: 20px;
+}
+.tag-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; }
+.tag-group .tag-children { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 14px; }
+
+/* Banner de conflito (nota mudou em outro aparelho) */
+.conflict-banner {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  background: #fff7e0; color: #6b4e00; border: 1px solid #f0d48a;
+  border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14.5px;
+}
+.conflict-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+@media (prefers-color-scheme: dark) {
+  .conflict-banner { background: #2b2408; color: #f0d48a; border-color: #6b5a1e; }
+}
+html[data-theme="dark"] .conflict-banner, html[data-theme="contrast"] .conflict-banner {
+  background: #2b2408; color: #f0d48a; border-color: #6b5a1e;
+}
+
+/* Arrastar arquivo para a janela */
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 120; display: flex;
+  align-items: center; justify-content: center;
+  background: rgba(18, 53, 40, .72); color: #fff; text-align: center;
+  font-size: 26px; font-weight: 700; pointer-events: none;
+}
+.drop-overlay span { font-size: 15px; font-weight: 400; opacity: .85; }
+
+/* Anexo dentro da nota */
+.note-editor .attachment {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 14px; margin: .6em 0;
+}
+.note-editor .attachment a { font-weight: 600; text-decoration: none; word-break: break-all; }
+.note-editor .attachment .att-size { color: var(--dim); font-size: 13px; margin-left: auto; flex: none; }
+.note-editor img.drawing { background: #fff; border: 1px solid var(--border); }
+
+/* Todas as tarefas juntas */
+.alltasks-tools { display: flex; gap: 8px; align-items: center; padding: 0 16px 10px; font-size: 13.5px; }
+.task-item { align-items: flex-start !important; }
+.task-item input[type="checkbox"] { width: 20px; height: 20px; flex: none; margin-top: 2px; accent-color: var(--accent); }
+.task-item .task-text { display: block; }
+.task-item.done .task-text { color: var(--dim); text-decoration: line-through; }
+.task-item .task-note { font-size: 12.5px; color: var(--dim); display: block; margin-top: 2px; }
+.task-due { font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 1px 8px; margin-left: 6px; background: var(--accent-soft); color: var(--accent-dark); }
+.task-due.overdue { background: #fdecea; color: var(--danger); }
+
+/* Kanban: botões de mover coluna (toque) */
+.kanban-move { display: flex; gap: 6px; margin-top: 8px; }
+.kanban-move button {
+  flex: 1; border: 1px solid var(--border); background: var(--surface);
+  border-radius: 8px; padding: 7px 0; font-size: 14px; min-height: 36px;
+}
+.kanban-move button:disabled { opacity: .35; }
+
+/* Desenho à mão */
+.draw-wrap { display: flex; flex-direction: column; gap: 10px; }
+.draw-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.draw-tools input[type="color"] { width: 40px; height: 36px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: none; }
+.draw-tools input[type="range"] { width: 110px; }
+.draw-canvas {
+  width: 100%; height: min(52vh, 420px); background: #fff; border: 1px solid var(--border);
+  border-radius: 10px; touch-action: none; cursor: crosshair;
+}
+
+/* Flashcards */
+.flash-wrap { display: flex; flex-direction: column; gap: 14px; align-items: stretch; }
+.flash-card {
+  min-height: 220px; border: 2px solid var(--accent); border-radius: 16px;
+  background: var(--surface); padding: 26px 22px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 12px;
+}
+.flash-card .flash-front { font-size: 24px; font-weight: 700; }
+.flash-card .flash-back { font-size: 16.5px; line-height: 1.65; text-align: left; width: 100%; }
+.flash-card .flash-back img { max-width: 100%; }
+.flash-card .flash-hint { color: var(--dim); font-size: 13px; }
+.flash-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.flash-actions button { flex: 1; min-height: 48px; }
+.flash-progress { text-align: center; color: var(--dim); font-size: 14px; }
+
+/* Legenda do grafo por caderno */
+.graph-legend-nb { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.graph-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.graph-legend-item i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+
+/* Boas-vindas */
+.welcome-steps { display: flex; flex-direction: column; gap: 12px; font-size: 15.5px; line-height: 1.6; }
+.welcome-steps .step { display: flex; gap: 12px; align-items: flex-start; }
+.welcome-steps .step-num {
+  flex: none; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--accent); color: var(--on-accent); font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* Tabela: célula em edição destacada */
+.note-editor td:focus, .note-editor th:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.table-tools {
+  position: fixed; z-index: 96; display: flex; gap: 4px; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28); padding: 6px; max-width: 94vw;
+}
+.table-tools button { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 6px 9px; font-size: 13px; }
+
+/* Impressão: cabeçalho visível (correção) e caderno inteiro */
+@media print {
+  #print-header, #print-header * { visibility: visible; }
+  #print-header { position: relative; margin-bottom: 14px; }
+  body.print-notebook #editor-pane { position: static; }
+  body.print-notebook #view-editor, body.print-notebook #view-home,
+  body.print-notebook #view-kanban, body.print-notebook #editor-empty { display: none !important; }
+  .print-notebook-area, .print-notebook-area * { visibility: visible; }
+  .print-notebook-area { position: absolute; inset: 0; padding: 0; }
+  .print-notebook-area .print-note { page-break-after: always; }
+  .print-notebook-area img { max-width: 100%; }
+  .print-notebook-area table { border-collapse: collapse; }
+  .print-notebook-area th, .print-notebook-area td { border: 1px solid #bbb; padding: 6px 10px; }
+}

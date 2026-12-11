@@ -38,6 +38,14 @@ function snippet(html) {
   if (isEncryptedHtml(html)) return '🔒 Nota protegida por senha';
   return plainTextOf(html).slice(0, 140);
 }
+/* Trecho da nota usando o texto já salvo (contentText): não recalcula do
+ * HTML a cada desenho da lista — bem mais rápido com muitas notas. */
+function snippetOf(n) {
+  if (!n) return '';
+  if (n.isLocked) return '🔒 Nota protegida por senha';
+  if (n.contentText) return n.contentText.slice(0, 140);
+  return snippet(n.contentHtml);
+}
 function countWords(text) { return (text || '').split(/\s+/).filter(Boolean).length; }
 function readingMinutes(words) { return Math.max(1, Math.ceil(words / 200)); }
 let toastTimer = null;
@@ -54,6 +62,23 @@ function toast(msg, actionLabel, actionFn, ms) {
   }
   t.classList.remove('hidden');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms || (actionLabel ? 7000 : 3200));
+}
+/* Grava no localStorage avisando quando não couber (nada de falha silenciosa).
+ * O aviso aparece no máximo 1 vez a cada 30 segundos para não virar spam. */
+let lastQuotaWarnAt = 0;
+function safeSetItem(key, value, what) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (e) {
+    console.error('Não foi possível gravar ' + (what || key) + ':', e);
+    if (Date.now() - lastQuotaWarnAt > 30000) {
+      lastQuotaWarnAt = Date.now();
+      toast('⚠️ Não coube salvar ' + (what || 'os dados') + ' neste aparelho (armazenamento cheio). ' +
+        'Faça um backup e libere espaço — o que você digitou pode se perder ao fechar.');
+    }
+    return false;
+  }
 }
 function downloadFile(name, content, type) {
   const blob = content instanceof Blob ? content : new Blob([content], { type: type || 'application/octet-stream' });
@@ -122,6 +147,42 @@ const state = {
 // Senhas de notas desbloqueadas e conteúdos descriptografados: só em memória, nunca salvos.
 const notePasswords = {};
 const decryptedCache = {};
+/* Estado do editor para nunca perder texto:
+ * - dirty: há digitação ainda não salva;
+ * - baseUpdatedAt: updatedAt da nota quando abrimos/salvamos por último
+ *   (se chegar da nuvem um updatedAt diferente enquanto digita, é conflito);
+ * - conflict: versão que chegou de outro aparelho, esperando a escolha. */
+const editorState = { noteId: null, dirty: false, baseUpdatedAt: null, conflict: null, saving: false, saveQueued: false };
+const DRAFT_KEY = 'caderno-verde-draft-v1';
+let draftTimer = null;
+/* Rascunho de emergência: cópia do que está no editor, neste aparelho.
+ * Se a aba fechar no meio da digitação, ao reabrir a nota o texto volta.
+ * Nota com senha nunca entra aqui em texto legível. */
+function writeDraft() {
+  const n = currentNote();
+  if (!n || n.isLocked) return;
+  const ed = $('#note-editor');
+  if (!ed || $('#editor-body').classList.contains('hidden')) return;
+  safeSetItem(DRAFT_KEY, JSON.stringify({
+    noteId: n.id, title: $('#note-title').value, html: cleanEditorHtml(ed),
+    notebookId: $('#note-notebook').value || null,
+    priority: $('#note-priority').value || null,
+    dueDate: $('#note-due').value || null,
+    recurrence: $('#note-recurrence').value || null,
+    wordGoal: $('#note-goal').value || null,
+    reminderAt: $('#note-reminder').value || null,
+    at: nowIso()
+  }), 'o rascunho de emergência');
+}
+function readDraft() {
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { return null; }
+}
+function clearDraft(noteId) {
+  const d = readDraft();
+  if (d && (!noteId || d.noteId === noteId)) {
+    try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+  }
+}
 
 function loadSettings() {
   try {
@@ -131,7 +192,7 @@ function loadSettings() {
   return { backupDays: [2, 5], backupReminder: true, lastBackupAt: null };
 }
 function saveSettings() {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); } catch (e) {}
+  safeSetItem(SETTINGS_KEY, JSON.stringify(state.settings), 'as configurações');
 }
 state.settings = loadSettings();
 
@@ -177,7 +238,12 @@ async function decryptHtml(encHtml, password) {
   return new TextDecoder().decode(plain);
 }
 
-/* ---------------- PIN do app (só neste aparelho) ---------------- */
+/* ---------------- PIN do app (só neste aparelho) ----------------
+ * Guardado com PBKDF2 (120 mil voltas) + salt aleatório: mesmo que alguém
+ * pegue o valor guardado, testar PINs um a um fica bem mais lento.
+ * Formato novo: JSON {v:2, salt, hash, iterations}. O formato antigo
+ * (SHA-256 puro em hexadecimal) continua sendo aceito e é migrado
+ * automaticamente no primeiro desbloqueio certo. */
 async function hashPin(pin) {
   const data = new TextEncoder().encode('caderno-verde-pin:' + pin);
   if (crypto && crypto.subtle) {
@@ -186,6 +252,31 @@ async function hashPin(pin) {
   }
   let h = 0; for (let i = 0; i < data.length; i++) h = ((h << 5) - h + data[i]) | 0;
   return 'fallback-' + String(h);
+}
+async function makePinRecord(pin) {
+  if (!(crypto && crypto.subtle)) return hashPin(pin);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 120000;
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt, iterations: iterations, hash: 'SHA-256' }, baseKey, 256);
+  return JSON.stringify({ v: 2, salt: b64encode(salt), hash: b64encode(new Uint8Array(bits)), iterations: iterations });
+}
+async function verifyPin(pin, stored) {
+  if (!stored) return false;
+  if (stored.charAt(0) === '{') {
+    try {
+      const rec = JSON.parse(stored);
+      const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: b64decode(rec.salt), iterations: rec.iterations || 120000, hash: 'SHA-256' }, baseKey, 256);
+      return b64encode(new Uint8Array(bits)) === rec.hash;
+    } catch (e) { return false; }
+  }
+  // Formato antigo: confere e migra para o formato novo.
+  const ok = (await hashPin(pin)) === stored;
+  if (ok) { try { safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN'); } catch (e) {} }
+  return ok;
 }
 function pinHash() {
   try { return localStorage.getItem(PIN_KEY) || ''; } catch (e) { return ''; }
@@ -201,9 +292,7 @@ function loadLocal() {
   } catch (e) { return { notebooks: [], notes: [] }; }
 }
 function saveLocal() {
-  try {
-    localStorage.setItem(LOCAL_KEY, JSON.stringify({ notebooks: state.notebooks, notes: state.notes }));
-  } catch (e) { /* armazenamento cheio ou bloqueado: o app segue em memória */ }
+  safeSetItem(LOCAL_KEY, JSON.stringify({ notebooks: state.notebooks, notes: state.notes }), 'as notas deste aparelho');
 }
 function persist() {
   if (state.mode === 'local') saveLocal();
@@ -213,10 +302,12 @@ function loadVersions() {
   try { return JSON.parse(localStorage.getItem(VERSIONS_KEY) || '{}'); } catch (e) { return {}; }
 }
 function saveVersions(map) {
-  try { localStorage.setItem(VERSIONS_KEY, JSON.stringify(map)); } catch (e) {}
+  safeSetItem(VERSIONS_KEY, JSON.stringify(map), 'o histórico de versões');
 }
 function recordVersion(note) {
   if (!note || !note.id || note.trashedAt) return;
+  if (note.isLocked) return; // versão de nota com senha não guarda texto legível
+  recordCloudVersion(note);
   const map = loadVersions();
   const list = Array.isArray(map[note.id]) ? map[note.id] : [];
   const last = list[0];
@@ -259,10 +350,20 @@ function cleanDoc(obj) {
 }
 async function saveDoc(col, doc) {
   if (state.mode !== 'cloud') { persist(); return; }
-  try {
-    await userCollections()[col].doc(String(doc.id)).set(cleanDoc(doc), { merge: true });
-    setSaveStatus('saved');
-  } catch (e) { setSaveStatus('error'); console.error('Erro ao salvar na nuvem:', e); }
+  // Não espera a confirmação do servidor para liberar a digitação: o
+  // Firestore guarda localmente (persistência offline) e o indicador
+  // "enviando alterações" acompanha pelo hasPendingWrites do snapshot.
+  setSaveStatus('pending');
+  userCollections()[col].doc(String(doc.id)).set(cleanDoc(doc), { merge: true })
+    .then(() => { if (!state.pendingWrites) setSaveStatus('saved'); })
+    .catch((e) => {
+      setSaveStatus('error');
+      console.error('Erro ao salvar na nuvem:', e);
+      const msg = e && e.code === 'invalid-argument'
+        ? 'A nota ficou grande demais para a nuvem (limite de 1 MB por nota). Tire fotos/áudios embutidos ou ative o armazenamento de arquivos nas configurações.'
+        : 'Não foi possível salvar na nuvem agora. O texto continua neste aparelho e será enviado quando der.';
+      toast('⚠️ ' + msg);
+    });
 }
 async function deleteDoc(col, id) {
   if (state.mode !== 'cloud') { persist(); return; }
@@ -272,6 +373,8 @@ async function deleteDoc(col, id) {
 function subscribeCloud() {
   if (state.mode !== 'cloud') return;
   subscribeTemplates();
+  subscribePrefsCloud();
+  subscribeScratchpadCloud();
   const cols = userCollections();
   state.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   state.unsubscribers = [
@@ -280,11 +383,47 @@ function subscribeCloud() {
       renderAll();
     }, (e) => console.error('Erro ao ouvir cadernos:', e)),
     cols.notes.orderBy('updatedAt', 'desc').onSnapshot((snap) => {
-      state.notes = snap.docs.map((d) => normalizeNote({ id: d.id, ...d.data() }));
-      if (!state.cloudLoaded) { state.cloudLoaded = true; restoreSession(); }
+      // Indicador honesto de envio: há alterações ainda não confirmadas?
+      state.pendingWrites = !!(snap.metadata && snap.metadata.hasPendingWrites);
+      updateSyncStatus();
+      if (!state.pendingWrites && !editorState.dirty) setSaveStatus('saved');
+      let incoming = snap.docs.map((d) => normalizeNote({ id: d.id, ...d.data() }));
+      // Conflito: a nota aberta mudou em outro aparelho enquanto digita aqui.
+      // Não sobrescreve o editor: guarda a versão que chegou e pergunta.
+      const openId = state.openNoteId;
+      if (openId && editorState.noteId === openId && !snap.metadata.hasPendingWrites) {
+        const inc = incoming.find((x) => x.id === openId);
+        const local = state.notes.find((x) => x.id === openId);
+        const editing = editorState.dirty || editorHasFocus();
+        if (inc && local && editing && inc.updatedAt !== editorState.baseUpdatedAt &&
+            (inc.contentHtml !== local.contentHtml || inc.title !== local.title)) {
+          editorState.conflict = inc;
+          incoming = incoming.map((x) => (x.id === openId ? local : x));
+          showConflictBanner();
+        }
+      }
+      state.notes = incoming;
+      if (!state.cloudLoaded) {
+        state.cloudLoaded = true;
+        restoreSession();
+        onFirstCloudLoad();
+      }
       renderAll();
+      updateAppBadge();
     }, (e) => console.error('Erro ao ouvir notas:', e))
   ];
+}
+function editorHasFocus() {
+  const a = document.activeElement;
+  return !!a && (a.id === 'note-editor' || a.id === 'note-title');
+}
+function showConflictBanner() {
+  const banner = $('#conflict-banner');
+  if (banner) banner.classList.remove('hidden');
+}
+function hideConflictBanner() {
+  const banner = $('#conflict-banner');
+  if (banner) banner.classList.add('hidden');
 }
 
 /* ---------------- online / offline ---------------- */
@@ -299,9 +438,11 @@ function updateNetStatus() {
 function updateSyncStatus() {
   const sync = $('#sync-status'); if (!sync) return;
   if (state.mode === 'cloud') {
-    sync.textContent = state.online
-      ? '☁️ Nuvem: sincronizado com o Firebase'
-      : '☁️ Nuvem: offline — alterações salvas localmente e enviadas ao voltar';
+    sync.textContent = state.pendingWrites
+      ? '☁️ Nuvem: enviando alterações ainda não confirmadas…'
+      : state.online
+        ? '☁️ Nuvem: sincronizado'
+        : '☁️ Nuvem: offline — alterações salvas neste aparelho e enviadas ao voltar';
     sync.className = 'sync-status cloud';
   } else {
     sync.textContent = '💾 Modo local — configure o Firebase para sincronizar na nuvem';
@@ -320,8 +461,15 @@ function registerServiceWorker() {
 
 /* ---------------- auth ---------------- */
 function emailAllowed(email) {
-  if (!FB_ALLOWED_EMAILS.length) return true;
+  // Falha fechado: sem e-mail autorizado configurado, ninguém entra.
+  // (Antes, lista vazia liberava qualquer conta Google.)
+  if (!FB_ALLOWED_EMAILS.length) return false;
   return FB_ALLOWED_EMAILS.includes(String(email || '').toLowerCase());
+}
+function emailDeniedMessage() {
+  return FB_ALLOWED_EMAILS.length
+    ? 'Este e-mail não está autorizado a abrir o Caderno Verde.'
+    : 'O Caderno Verde ainda não tem nenhum e-mail autorizado configurado, então o login está fechado por segurança. Configure o e-mail do dono e tente de novo.';
 }
 async function signInGoogle() {
   const err = $('#login-error'); err.classList.add('hidden');
@@ -330,7 +478,7 @@ async function signInGoogle() {
     const cred = await auth.signInWithPopup(provider);
     if (!emailAllowed(cred.user.email)) {
       await auth.signOut();
-      err.textContent = 'Este e-mail não está autorizado a abrir o Caderno Verde.';
+      err.textContent = emailDeniedMessage();
       err.classList.remove('hidden');
       return;
     }
@@ -392,8 +540,7 @@ function checkPinGate() {
 }
 async function unlockWithPin() {
   const input = $('#pin-input');
-  const hash = await hashPin(input.value || '');
-  if (hash === pinHash()) {
+  if (await verifyPin(input.value || '', pinHash())) {
     state.pinUnlocked = true;
     try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
     $('#pin-screen').classList.add('hidden');
@@ -412,6 +559,7 @@ function normalizeNotebook(nb) {
   return {
     id: nb.id, name: nb.name || 'Sem nome', color: nb.color || NOTEBOOK_COLORS[0],
     icon: nb.icon || '📗', isPinned: !!nb.isPinned,
+    parentId: nb.parentId || null, // subcaderno (pilha): um nível de aninhamento
     createdAt: nb.createdAt || nowIso(), updatedAt: nb.updatedAt || nb.createdAt || nowIso()
   };
 }
@@ -446,6 +594,7 @@ function tagCount(tag) { return visibleNotes().filter((n) => (n.tags || []).incl
 function setSaveStatus(s) {
   const el = $('#save-status'); if (!el) return;
   if (s === 'saving') el.textContent = 'Salvando…';
+  else if (s === 'pending') el.textContent = '☁️ Enviando alterações…';
   else if (s === 'saved') el.textContent = state.mode === 'cloud' ? 'Salvo na nuvem ✓' : 'Salvo neste navegador ✓';
   else if (s === 'error') el.textContent = 'Erro ao salvar — tente de novo';
   else el.textContent = '';
@@ -476,17 +625,84 @@ function newNote(overrides) {
   if (state.mode === 'cloud') saveDoc('notes', note);
   return note;
 }
-function newNotebook(name, color, icon) {
-  const nb = normalizeNotebook({ id: uid(), name: name.trim(), color: color || NOTEBOOK_COLORS[0], icon: icon || '📗', isPinned: false, createdAt: nowIso(), updatedAt: nowIso() });
+function newNotebook(name, color, icon, parentId) {
+  const nb = normalizeNotebook({ id: uid(), name: name.trim(), color: color || NOTEBOOK_COLORS[0], icon: icon || '📗', isPinned: false, parentId: parentId || null, createdAt: nowIso(), updatedAt: nowIso() });
   upsertNotebook(nb);
   if (state.mode === 'cloud') saveDoc('notebooks', nb);
   return nb;
 }
-function matchesQuery(n) {
-  const q = norm(state.query.trim());
-  if (!q) return true;
+/* Busca de verdade: várias palavras em qualquer ordem (sem acentos) e
+ * operadores em português — tag:, caderno:, tem:imagem, tem:tarefa,
+ * tem:link, tem:audio, tem:anexo, tem:senha, tem:favorita,
+ * prioridade:alta, antes:AAAA-MM-DD, depois:AAAA-MM-DD. */
+function parseQuery(raw) {
+  const parsed = { words: [], tags: [], notebooks: [], has: [], priority: null, before: null, after: null };
+  String(raw || '').trim().split(/\s+/).filter(Boolean).forEach((token) => {
+    const m = token.match(/^([a-zç]+):(.+)$/i);
+    if (m) {
+      const key = norm(m[1]);
+      const value = m[2];
+      if (key === 'tag' || key === 'etiqueta') { parsed.tags.push(norm(value.replace(/^#/, ''))); return; }
+      if (key === 'caderno') { parsed.notebooks.push(norm(value)); return; }
+      if (key === 'tem') { parsed.has.push(norm(value)); return; }
+      if (key === 'prioridade') { parsed.priority = norm(value); return; }
+      if (key === 'antes') { parsed.before = value; return; }
+      if (key === 'depois') { parsed.after = value; return; }
+    }
+    parsed.words.push(norm(token.replace(/^#/, '')));
+  });
+  return parsed;
+}
+function noteMatchesParsed(n, parsed) {
   const hay = norm(n.title + ' ' + (n.isLocked ? '' : (n.contentText || '')) + ' ' + (n.tags || []).join(' '));
-  return hay.includes(q);
+  if (!parsed.words.every((w) => hay.includes(w))) return false;
+  if (parsed.tags.length) {
+    const tags = (n.tags || []).map((t) => norm(t));
+    if (!parsed.tags.every((t) => tags.some((x) => x === t || x.startsWith(t + '/')))) return false;
+  }
+  if (parsed.notebooks.length) {
+    const nb = state.notebooks.find((x) => x.id === n.notebookId);
+    const nbName = norm(nb ? nb.name : 'caixa de entrada');
+    if (!parsed.notebooks.every((name) => nbName.includes(name))) return false;
+  }
+  for (const has of parsed.has) {
+    const html = n.contentHtml || '';
+    if (has === 'imagem' && !/<img[\s>]/i.test(html)) return false;
+    if (has === 'tarefa' && !n.hasChecklist) return false;
+    if (has === 'link' && !/<a[\s>]/i.test(html)) return false;
+    if (has === 'audio' && !/<audio[\s>]/i.test(html)) return false;
+    if (has === 'anexo' && !/class="attachment"/i.test(html)) return false;
+    if (has === 'senha' && !n.isLocked) return false;
+    if (has === 'favorita' && !n.isFavorite) return false;
+    if (has === 'arquivada' && !n.isArchived) return false;
+  }
+  if (parsed.priority) {
+    const map = { alta: 'high', media: 'medium', baixa: 'low', high: 'high', medium: 'medium', low: 'low' };
+    if (n.priority !== (map[parsed.priority] || parsed.priority)) return false;
+  }
+  const updatedDay = String(n.updatedAt || '').slice(0, 10);
+  if (parsed.before && !(updatedDay < parsed.before)) return false;
+  if (parsed.after && !(updatedDay > parsed.after)) return false;
+  return true;
+}
+function matchesQuery(n) {
+  if (!state.query.trim()) return true;
+  return noteMatchesParsed(n, parseQuery(state.query));
+}
+/* Destaca as palavras buscadas num texto (sem diferenciar acentos/caixa). */
+function highlightTerms(text) {
+  const words = parseQuery(state.query).words.filter((w) => w.length >= 2);
+  let out = esc(text);
+  if (!words.length) return out;
+  const accentClass = { a: '[aáàâãä]', e: '[eéèêë]', i: '[iíìîï]', o: '[oóòôõö]', u: '[uúùûü]', c: '[cç]', n: '[nñ]' };
+  words.forEach((w) => {
+    const pattern = w.split('').map((ch) =>
+      accentClass[ch] || ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('');
+    try {
+      out = out.replace(new RegExp('(' + pattern + ')', 'gi'), '<mark>$1</mark>');
+    } catch (e) {}
+  });
+  return out;
 }
 function kanbanStatus(n) {
   if ((n.tags || []).includes(KANBAN_TAGS.done)) return 'done';
@@ -495,20 +711,40 @@ function kanbanStatus(n) {
   return null;
 }
 const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
+/* Caderno + subcadernos dele (um nível de aninhamento). */
+function notebookAndChildrenIds(id) {
+  const ids = [id];
+  state.notebooks.forEach((nb) => { if (nb.parentId === id) ids.push(nb.id); });
+  return ids;
+}
+function tagMatchesFilter(n, filter) {
+  if (!filter) return true;
+  // Filtro terminando em "/" é o grupo inteiro (ex.: "casa/" pega casa/cozinha).
+  if (filter.endsWith('/')) return (n.tags || []).some((t) => t.startsWith(filter));
+  return (n.tags || []).includes(filter);
+}
 function filteredNotes() {
   let list;
+  const searching = !!state.query.trim();
   if (state.view === 'trash') list = trashedNotes().filter(matchesQuery);
-  else if (state.view === 'archived') list = archivedNotes().filter(matchesQuery);
+  else if (searching) {
+    // Busca é global: acha também nas arquivadas (elas aparecem com 📦).
+    list = visibleNotes().filter(matchesQuery);
+    if (state.viewTag) list = list.filter((n) => tagMatchesFilter(n, state.viewTag));
+  } else if (state.view === 'archived') list = archivedNotes();
   else {
-    list = activeNotes().filter(matchesQuery);
+    list = activeNotes();
     if (state.view === 'inbox') list = list.filter((n) => !n.notebookId);
     if (state.view === 'favorites') list = list.filter((n) => n.isFavorite);
     if (state.view === 'reminders') list = list.filter((n) => n.reminderAt);
     if (state.view === 'recent') list = list.filter((n) => Date.now() - new Date(n.updatedAt).getTime() < 30 * 24 * 3600 * 1000);
     if (state.view === 'deadlines') list = list.filter((n) => n.dueDate || n.reminderAt);
     if (state.view === 'tasks') list = list.filter((n) => n.hasChecklist || n.dueDate || n.priority);
-    if (state.view === 'notebook') list = list.filter((n) => n.notebookId === state.viewNotebookId);
-    if (state.viewTag) list = list.filter((n) => (n.tags || []).includes(state.viewTag));
+    if (state.view === 'notebook') {
+      const ids = notebookAndChildrenIds(state.viewNotebookId);
+      list = list.filter((n) => ids.includes(n.notebookId));
+    }
+    if (state.viewTag) list = list.filter((n) => tagMatchesFilter(n, state.viewTag));
   }
   if (state.chips && state.chips.length) list = list.filter((n) => state.chips.every((c) => chipMatches(c, n)));
   const sort = state.sort;
@@ -536,6 +772,7 @@ function viewTitle() {
   if (state.view === 'home') return 'Início';
   if (state.view === 'inbox') return 'Caixa de entrada';
   if (state.view === 'tasks') return 'Tarefas';
+  if (state.view === 'alltasks') return 'Todas as tarefas';
   if (state.view === 'kanban') return 'Kanban';
   if (state.view === 'favorites') return 'Favoritos';
   if (state.view === 'archived') return 'Arquivadas';
@@ -568,7 +805,8 @@ function renderAll() {
       : b.dataset.view === 'tasks' ? activeNotes().filter((n) => n.hasChecklist || n.dueDate || n.priority).length
       : b.dataset.view === 'reminders' ? activeNotes().filter((n) => n.reminderAt).length
       : b.dataset.view === 'archived' ? archivedNotes().length
-      : b.dataset.view === 'deadlines' ? activeNotes().filter((n) => n.dueDate || n.reminderAt).length : 0;
+      : b.dataset.view === 'deadlines' ? activeNotes().filter((n) => n.dueDate || n.reminderAt).length
+      : b.dataset.view === 'alltasks' ? countOpenTasks() : 0;
     let c = b.querySelector('.count');
     if (count > 0) { if (!c) { c = document.createElement('span'); c.className = 'count'; b.appendChild(c); } c.textContent = count; }
     else if (c) c.remove();
@@ -590,39 +828,103 @@ function renderAll() {
   $('#sidebar').classList.remove('open');
 }
 function renderSidebar() {
+  // Contagens numa passada só (não varre todas as notas para cada caderno/tag).
+  const active = activeNotes();
+  const countByNotebook = {};
+  const countByTag = {};
+  active.forEach((n) => {
+    if (n.notebookId) countByNotebook[n.notebookId] = (countByNotebook[n.notebookId] || 0) + 1;
+  });
+  visibleNotes().forEach((n) => (n.tags || []).forEach((t) => {
+    countByTag[t] = (countByTag[t] || 0) + 1;
+  }));
+  const notebookCount = (nb) =>
+    notebookAndChildrenIds(nb.id).reduce((sum, id) => sum + (countByNotebook[id] || 0), 0);
+
   const ul = $('#notebook-list'); ul.innerHTML = '';
-  const sorted = state.notebooks.slice().sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || a.name.localeCompare(b.name, 'pt-BR'));
-  sorted.forEach((nb) => {
-    const count = activeNotes().filter((n) => n.notebookId === nb.id).length;
+  const byName = (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || a.name.localeCompare(b.name, 'pt-BR');
+  const roots = state.notebooks.filter((nb) => !nb.parentId || !state.notebooks.some((x) => x.id === nb.parentId)).sort(byName);
+  const collapsed = prefs.collapsedNotebooks || {};
+  const addNotebookItem = (nb, isChild, hasChildren) => {
     const li = document.createElement('li');
-    li.innerHTML = '<button type="button" data-nb="' + nb.id + '"' + (state.viewNotebookId === nb.id && state.view === 'notebook' ? ' class="active"' : '') + '>' +
+    if (isChild) li.className = 'sub-notebook';
+    li.innerHTML =
+      (hasChildren
+        ? '<button type="button" class="nb-toggle" data-toggle="' + nb.id + '" title="' +
+          (collapsed[nb.id] ? 'Mostrar subcadernos' : 'Esconder subcadernos') + '">' +
+          (collapsed[nb.id] ? '▸' : '▾') + '</button>'
+        : '<span class="nb-toggle" aria-hidden="true"></span>') +
+      '<button type="button" data-nb="' + nb.id + '"' + (state.viewNotebookId === nb.id && state.view === 'notebook' ? ' class="active"' : '') + '>' +
       '<span class="nb-icon">' + esc(nb.icon || '📗') + '</span>' +
       '<span class="dot" style="background:' + esc(nb.color) + '"></span>' +
       '<span class="nb-name">' + esc(nb.name) + '</span>' + (nb.isPinned ? '<span title="Fixado">📌</span>' : '') +
-      '<span class="count">' + count + '</span></button>' +
+      '<span class="count">' + notebookCount(nb) + '</span></button>' +
       '<span class="nb-actions"><button type="button" data-config="' + nb.id + '" title="Configurar caderno">⚙️</button></span>';
     li.querySelector('[data-nb]').addEventListener('click', () => {
       state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll();
     });
     li.querySelector('[data-config]').addEventListener('click', (ev) => { ev.stopPropagation(); openNotebookModal(nb); });
+    const toggle = li.querySelector('[data-toggle]');
+    if (toggle) toggle.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      prefs.collapsedNotebooks = prefs.collapsedNotebooks || {};
+      prefs.collapsedNotebooks[nb.id] = !prefs.collapsedNotebooks[nb.id];
+      savePrefs(); renderSidebar();
+    });
     ul.appendChild(li);
+  };
+  roots.forEach((nb) => {
+    const children = state.notebooks.filter((x) => x.parentId === nb.id).sort(byName);
+    addNotebookItem(nb, false, children.length > 0);
+    if (!collapsed[nb.id]) children.forEach((child) => addNotebookItem(child, true, false));
   });
+
+  // Etiquetas em hierarquia: "casa/cozinha" aparece dentro do grupo "casa".
+  // As etiquetas internas do Kanban (kanban/*) não poluem a lista.
   const tags = $('#tag-list'); tags.innerHTML = '';
-  allTags().forEach((t) => {
+  const visibleTags = Object.keys(countByTag)
+    .filter((t) => !t.startsWith('kanban/'))
+    .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const tagButton = (t, label) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'tag-chip' + (state.viewTag === t ? ' active' : '');
-    b.textContent = '#' + t;
+    b.textContent = label;
+    b.title = countByTag[t] ? countByTag[t] + ' nota(s)' : '';
     b.addEventListener('click', () => {
       state.viewTag = state.viewTag === t ? null : t;
       if (state.viewTag) state.view = 'inbox';
       state.openNoteId = null; renderAll();
     });
-    tags.appendChild(b);
+    return b;
+  };
+  const groups = {};
+  const singles = [];
+  visibleTags.forEach((t) => {
+    const slash = t.indexOf('/');
+    if (slash > 0) {
+      const parent = t.slice(0, slash);
+      (groups[parent] = groups[parent] || []).push(t);
+    } else singles.push(t);
   });
+  singles.forEach((t) => tags.appendChild(tagButton(t, '#' + t)));
+  Object.keys(groups).sort((a, b) => a.localeCompare(b, 'pt-BR')).forEach((parent) => {
+    const group = document.createElement('div');
+    group.className = 'tag-group';
+    const parentBtn = tagButton(parent + '/', '#' + parent + '/…');
+    parentBtn.title = 'Todas as etiquetas de ' + parent;
+    group.appendChild(parentBtn);
+    const children = document.createElement('span');
+    children.className = 'tag-children';
+    groups[parent].forEach((t) => children.appendChild(tagButton(t, '#' + t)));
+    group.appendChild(children);
+    tags.appendChild(group);
+  });
+  renderSavedSearches();
+
   // Contador total de notas na barra lateral: ativas + arquivadas + lixeira.
   const totalEl = $('#notes-total');
   if (totalEl) {
-    const total = activeNotes().length;
+    const total = active.length;
     const arch = archivedNotes().length;
     const trash = trashedNotes().length;
     if (state.mode === 'cloud' && !state.cloudLoaded) { totalEl.textContent = '🗒️ Carregando notas…'; }
@@ -631,8 +933,8 @@ function renderSidebar() {
       (trash ? ' · 🗑️ ' + trash + ' na lixeira' : '');
   }
   const sum = $('#home-summary');
-  if (sum) sum.textContent = activeNotes().length
-    ? 'Você tem ' + activeNotes().length + ' ' + (activeNotes().length === 1 ? 'nota' : 'notas') +
+  if (sum) sum.textContent = active.length
+    ? 'Você tem ' + active.length + ' ' + (active.length === 1 ? 'nota' : 'notas') +
       ' em ' + state.notebooks.length + ' ' + (state.notebooks.length === 1 ? 'caderno' : 'cadernos') + '.'
     : 'Seu caderno está pronto. Crie a primeira nota ou comece por um modelo.';
 }
@@ -640,10 +942,18 @@ function prioBadge(n) {
   if (!n.priority || !PRIORITIES[n.priority]) return '';
   return '<span class="prio prio-' + n.priority + '">' + PRIORITIES[n.priority].icon + ' ' + PRIORITIES[n.priority].label + '</span>';
 }
+/* Data de hoje no formato AAAA-MM-DD, no fuso local (para comparar com dueDate). */
+function todayIsoLocal() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
 function dueBadge(n) {
   if (!n.dueDate) return '';
-  const overdue = new Date(n.dueDate) < new Date(new Date().toDateString());
-  return (overdue ? ' ⏰ vencido ' : ' ⏰ ') + esc(fmtDate(n.dueDate));
+  // Comparação por texto de data local: vence HOJE não é vencido.
+  // (new Date('AAAA-MM-DD') é meia-noite UTC e adiantava o vencimento no Brasil.)
+  const overdue = n.dueDate < todayIsoLocal();
+  const isToday = n.dueDate === todayIsoLocal();
+  return (overdue ? ' ⏰ vencido ' : isToday ? ' ⏰ vence hoje ' : ' ⏰ ') + esc(fmtDate(n.dueDate + 'T12:00:00'));
 }
 let draggedNoteId = null;
 /* Reordenar só vale sem busca/tag e fora da lixeira e de arquivadas (igual ao NotaViva). */
@@ -654,7 +964,17 @@ function canReorderList() {
 }
 /* Progresso do checklist de uma nota (igual ao NotaViva): null sem checkbox,
  * senão {done, total} contando <input type="checkbox"> e os marcados. */
-function getChecklistProgress(html) {
+const checklistCache = new Map();
+function getChecklistProgress(html, cacheKey) {
+  if (cacheKey && checklistCache.has(cacheKey)) return checklistCache.get(cacheKey);
+  const result = computeChecklistProgress(html);
+  if (cacheKey) {
+    if (checklistCache.size > 500) checklistCache.clear();
+    checklistCache.set(cacheKey, result);
+  }
+  return result;
+}
+function computeChecklistProgress(html) {
   const s = String(html || '');
   if (!/type\s*=\s*["']?checkbox/i.test(s)) return null;
   const inputs = (s.match(/<input[^>]*>/gi) || []).filter((t) => /type\s*=\s*["']?checkbox/i.test(t));
@@ -818,7 +1138,7 @@ function noteListItem(n, opts) {
   const flags = (n.isLocked ? '🔒 ' : '') + (n.isArchived ? '📦 ' : '') +
     (n.reminderAt ? (new Date(n.reminderAt) < new Date() ? '🔔 vencido ' : '🔔 ') : '');
   const showQuickBtns = !n.trashedAt && !n.isArchived;
-  const prog = getChecklistProgress(n.contentHtml);
+  const prog = getChecklistProgress(n.contentHtml, n.id + '|' + n.updatedAt);
   li.innerHTML = (state.selectMode
     ? '<input type="checkbox" class="batch-check" aria-label="Selecionar nota"' + (state.selectedIds.includes(n.id) ? ' checked' : '') + '>'
     : '') +
@@ -827,8 +1147,8 @@ function noteListItem(n, opts) {
       '<button type="button" class="move-btn" data-move="-1" title="Mover para cima">▲</button>' +
       '<button type="button" class="move-btn" data-move="1" title="Mover para baixo">▼</button></span>'
     : '') +
-    '<div class="note-item-main"><span class="note-item-title">' + esc(n.title || 'Sem título') + '</span>' +
-    '<span class="note-item-snippet' + (prefs.privacyBlur ? ' privacy-blur' : '') + '">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
+    '<div class="note-item-main"><span class="note-item-title">' + highlightTerms(n.title || 'Sem título') + '</span>' +
+    '<span class="note-item-snippet' + (prefs.privacyBlur ? ' privacy-blur' : '') + '">' + highlightTerms(snippetOf(n) || 'Sem conteúdo') + '</span>' +
     '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) +
     (n.tags && n.tags.length ? ' · #' + n.tags.map(esc).join(' #') : '') +
     (n.dueDate ? ' · ' + dueBadge(n) : '') +
@@ -852,15 +1172,32 @@ function noteListItem(n, opts) {
     e.stopPropagation();
     moveNoteByOffset(n.id, parseInt(b.dataset.move, 10));
   }));
+  li.tabIndex = 0;
+  li.setAttribute('role', 'button');
+  li.setAttribute('aria-label', 'Abrir nota ' + (n.title || 'Sem título'));
   li.addEventListener('click', () => {
     if (li.dataset.swiped) { delete li.dataset.swiped; return; }
     if (state.selectMode) { toggleBatchSelect(n.id); return; }
     openNote(n.id);
   });
+  li.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.target !== li) return;
+      e.preventDefault();
+      if (state.selectMode) toggleBatchSelect(n.id); else openNote(n.id);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = Array.from(document.querySelectorAll('#note-list > li[tabindex]'));
+      const idx = items.indexOf(li);
+      const next = items[idx + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (next) next.focus();
+    }
+  });
   attachSwipe(li, n);
   return li;
 }
 function renderList() {
+  if (state.view === 'alltasks' && !state.query.trim()) { renderAllTasks(); return; }
   const list = filteredNotes();
   $('#list-title').textContent = viewTitle() + (state.viewTag ? ' — #' + state.viewTag : '') +
     (state.query.trim() ? ' — busca: "' + state.query.trim() + '"' : '');
@@ -903,7 +1240,7 @@ function noteCard(n) {
   const d = document.createElement('div');
   d.className = 'note-card';
   d.innerHTML = '<span class="note-card-title">' + esc(n.title || 'Sem título') + '</span>' +
-    '<span class="note-card-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
+    '<span class="note-card-snippet">' + esc(snippetOf(n) || 'Sem conteúdo') + '</span>' +
     '<span class="note-card-meta">' + (n.isPinned ? '📌 ' : '') + (n.isFavorite ? '⭐ ' : '') + esc(relDate(n.updatedAt)) + '</span>';
   d.addEventListener('click', () => openNote(n.id));
   return d;
@@ -955,14 +1292,28 @@ function renderKanban() {
     col.dataset.group = g.key;
     const items = notes.filter(g.test);
     col.innerHTML = '<h3>' + esc(g.label) + '</h3><div class="kanban-count">' + items.length + ' ' + (items.length === 1 ? 'nota' : 'notas') + '</div>';
+    const groupIndex = groups.indexOf(g);
     items.forEach((n) => {
       const card = document.createElement('div');
       card.className = 'kanban-card'; card.draggable = true;
       card.innerHTML = '<span class="kanban-title">' + esc(n.title || 'Sem título') + '</span>' +
-        '<span class="kanban-snippet">' + esc(snippet(n.contentHtml) || 'Sem conteúdo') + '</span>' +
-        '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) + '</span>';
+        '<span class="kanban-snippet">' + esc(snippetOf(n) || 'Sem conteúdo') + '</span>' +
+        '<span class="note-item-meta">' + prioBadge(n) + esc(relDate(n.updatedAt)) + '</span>' +
+        '<span class="kanban-move">' +
+        '<button type="button" data-dir="-1" title="Mover para a coluna anterior" aria-label="Mover para a coluna anterior">◀</button>' +
+        '<button type="button" data-dir="1" title="Mover para a próxima coluna" aria-label="Mover para a próxima coluna">▶</button>' +
+        '</span>';
       card.addEventListener('click', () => openNote(n.id));
       card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', n.id); });
+      // No celular não dá para arrastar: os botões ◀ ▶ mudam de coluna.
+      card.querySelectorAll('.kanban-move button').forEach((b) => {
+        const target = groups[groupIndex + parseInt(b.dataset.dir, 10)];
+        b.disabled = !target;
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (target) applyKanbanDrop(n, target.key);
+        });
+      });
       col.appendChild(card);
     });
     col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('drag-over'); });
@@ -994,13 +1345,39 @@ function applyKanbanDrop(n, groupKey) {
 /* ---------------- editor ---------------- */
 function currentNote() { return state.notes.find((n) => n.id === state.openNoteId) || null; }
 function openNote(id) {
+  // Salva o que estava sendo digitado na nota anterior antes de trocar.
+  if (state.openNoteId && state.openNoteId !== id && editorState.dirty) saveOpenNote();
   readMode = false;
   state.openNoteId = id;
+  editorState.noteId = id;
+  editorState.dirty = false;
+  editorState.conflict = null;
+  hideConflictBanner();
+  const n = currentNote();
+  editorState.baseUpdatedAt = n ? n.updatedAt : null;
   renderAll();
+  maybeRestoreDraft(id);
+  pushHistoryState();
   if (window.innerWidth > 900) {
     const ed = $('#note-editor');
     if (ed && !$('#editor-body').classList.contains('hidden')) { ed.focus(); placeCaretAtEnd(ed); }
   }
+}
+/* Se a aba fechou no meio da digitação, o rascunho de emergência volta. */
+function maybeRestoreDraft(id) {
+  const draft = readDraft();
+  const n = currentNote();
+  if (!draft || !n || draft.noteId !== id || n.isLocked) return;
+  if (new Date(draft.at) <= new Date(n.updatedAt)) { clearDraft(id); return; }
+  const ed = $('#note-editor');
+  if (!ed || $('#editor-body').classList.contains('hidden')) return;
+  if (draft.html === cleanEditorHtml(ed) && draft.title === $('#note-title').value) { clearDraft(id); return; }
+  $('#note-title').value = draft.title || '';
+  ed.innerHTML = draft.html || '';
+  renderRichBlocks(ed);
+  editorState.dirty = true;
+  scheduleSave();
+  toast('↩ Recuperei o texto que você estava escrevendo nesta nota.');
 }
 function placeCaretAtEnd(el) {
   try {
@@ -1014,17 +1391,22 @@ function renderEditor() {
   $('#note-locked').classList.toggle('hidden', !locked);
   $('#editor-body').classList.toggle('hidden', locked);
   if (locked) { $('#lock-password').value = ''; $('#lock-error').classList.add('hidden'); refreshBiometricButtons(); return; }
-  $('#note-title').value = n.title || '';
+  // Digitando nesta nota: não sobrescreve título, campos nem conteúdo.
+  // (Snapshot da nuvem ou outra renderização não pode apagar o que está
+  // sendo escrito; conflito de verdade é tratado pelo banner.)
+  const keepTyping = editorState.dirty && editorState.noteId === n.id;
+  if (!keepTyping) $('#note-title').value = n.title || '';
   const sel = $('#note-notebook');
-  sel.innerHTML = '<option value="">Caixa de entrada</option>' +
-    state.notebooks.map((nb) => '<option value="' + nb.id + '"' +
-      (n.notebookId === nb.id ? ' selected' : '') + '>' + esc(nb.name) + '</option>').join('');
-  $('#note-priority').value = n.priority || '';
-  $('#note-due').value = n.dueDate || '';
-  $('#note-recurrence').value = n.recurrence || '';
-  $('#note-goal').value = n.wordGoal || '';
-  const rem = $('#note-reminder');
-  rem.value = n.reminderAt ? toLocalInputValue(new Date(n.reminderAt)) : '';
+  const nbOptions = notebookOptionsHtml(n.notebookId);
+  if (sel.innerHTML !== nbOptions) sel.innerHTML = nbOptions;
+  if (!keepTyping) {
+    sel.value = n.notebookId || '';
+    $('#note-priority').value = n.priority || '';
+    $('#note-due').value = n.dueDate || '';
+    $('#note-recurrence').value = n.recurrence || '';
+    $('#note-goal').value = n.wordGoal || '';
+    $('#note-reminder').value = n.reminderAt ? toLocalInputValue(new Date(n.reminderAt)) : '';
+  }
   const badge = $('#reminder-badge');
   if (n.reminderAt) {
     badge.classList.remove('hidden');
@@ -1033,9 +1415,11 @@ function renderEditor() {
     badge.textContent = (overdue ? 'Lembrete vencido: ' : 'Lembrete: ') + fmtDateTime(n.reminderAt);
   } else badge.classList.add('hidden');
   const ed = $('#note-editor');
-  const html = decryptedCache[n.id] !== undefined ? decryptedCache[n.id] : (n.contentHtml || '');
-  if (ed.innerHTML !== html) ed.innerHTML = html;
-  renderRichBlocks(ed);
+  if (!keepTyping) {
+    const html = decryptedCache[n.id] !== undefined ? decryptedCache[n.id] : (n.contentHtml || '');
+    if (ed.innerHTML !== html) ed.innerHTML = html;
+    renderRichBlocks(ed);
+  }
   updateWordStats();
   $('#btn-favorite').textContent = n.isFavorite ? '★ Favoritado' : '☆ Favoritar';
   $('#btn-pin').textContent = n.isPinned ? '📌 Fixado' : '📌 Fixar';
@@ -1051,7 +1435,7 @@ function renderEditor() {
   $('#btn-export-pdf').disabled = trashed;
   renderNoteTags(n);
   renderEditorExtras(n);
-  setSaveStatus('idle');
+  if (!keepTyping && !state.pendingWrites) setSaveStatus('idle');
 }
 function updateWordStats() {
   const ed = $('#note-editor');
@@ -1102,6 +1486,9 @@ function renderRichBlocks(root) {
         window.mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
         mermaidBlocks.forEach((el) => {
           if (el.dataset.rendered) return;
+          // Guarda o código original ANTES de desenhar: o desenho (SVG)
+          // substitui o texto, e sem isso salvar a nota apagava o código.
+          if (!el.dataset.source) el.dataset.source = el.textContent;
           window.mermaid.run({ nodes: [el] }).then(() => { el.dataset.rendered = '1'; }).catch(() => {});
         });
       } catch (e) {}
@@ -1110,47 +1497,84 @@ function renderRichBlocks(root) {
 }
 function scheduleSave() {
   setSaveStatus('saving');
+  editorState.dirty = true;
+  editorState.noteId = state.openNoteId;
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(saveOpenNote, 600);
+  // Rascunho de emergência acompanha a digitação (sem exagero).
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(writeDraft, 1000);
 }
 async function saveOpenNote() {
   const n = currentNote(); if (!n) return;
   // Nota com senha ainda bloqueada: não há o que salvar (o editor está oculto).
   if (n.isLocked && decryptedCache[n.id] === undefined) return;
-  const ed = $('#note-editor');
-  syncCheckboxAttrs(ed);
-  const cleanHtml = cleanEditorHtml(ed);
-  const text = plainTextOf(cleanHtml);
-  let contentHtml = cleanHtml;
-  let contentText = text;
-  // Nota com senha: salva sempre criptografada, com a senha da sessão.
-  if (n.isLocked) {
-    const pw = notePasswords[n.id];
-    if (!pw) { setSaveStatus('error'); toast('Digite a senha da nota para salvar.'); return; }
-    try { contentHtml = await encryptHtml(contentHtml, pw); }
-    catch (e) { setSaveStatus('error'); toast('Não foi possível criptografar a nota.'); return; }
-    contentText = '🔒 Nota protegida por senha';
-    decryptedCache[n.id] = cleanHtml;
+  if (editorState.saving) { editorState.saveQueued = true; return; }
+  editorState.saving = true;
+  try {
+    // Captura tudo da tela ANTES de qualquer espera (criptografia etc.):
+    // trocar de nota no meio não mistura o conteúdo de uma com a outra.
+    const ed = $('#note-editor');
+    syncCheckboxAttrs(ed);
+    const cleanHtml = cleanEditorHtml(ed);
+    const captured = {
+      title: $('#note-title').value.trim(),
+      notebookId: $('#note-notebook').value || null,
+      priority: $('#note-priority').value || null,
+      dueDate: $('#note-due').value || null,
+      recurrence: $('#note-recurrence').value || null,
+      wordGoal: $('#note-goal').value ? parseInt($('#note-goal').value, 10) : null,
+      reminderAt: $('#note-reminder').value ? new Date($('#note-reminder').value).toISOString() : null
+    };
+    const text = plainTextOf(cleanHtml);
+    let contentHtml = cleanHtml;
+    let contentText = text;
+    // Nota com senha: salva sempre criptografada, com a senha da sessão.
+    if (n.isLocked) {
+      const pw = notePasswords[n.id];
+      if (!pw) { setSaveStatus('error'); toast('Digite a senha da nota para salvar.'); return; }
+      try { contentHtml = await encryptHtml(contentHtml, pw); }
+      catch (e) { setSaveStatus('error'); toast('Não foi possível criptografar a nota.'); return; }
+      contentText = '🔒 Nota protegida por senha';
+      decryptedCache[n.id] = cleanHtml;
+    }
+    const patch = {
+      ...n, ...captured,
+      contentHtml: contentHtml, contentText: contentText,
+      hasChecklist: cleanHtml.includes('type="checkbox"') || cleanHtml.includes("type='checkbox'"),
+      updatedAt: nowIso()
+    };
+    // Tamanho estimado do documento: acima do limite da nuvem (1 MB),
+    // NÃO tenta salvar em silêncio — avisa com clareza e mantém o texto
+    // no editor + rascunho de emergência neste aparelho.
+    const approxBytes = JSON.stringify(patch).length;
+    if (state.mode === 'cloud' && approxBytes > 950000) {
+      writeDraft();
+      setSaveStatus('error');
+      toast('⚠️ Esta nota ficou grande demais para a nuvem (' + Math.round(approxBytes / 1024) +
+        ' KB; o limite é cerca de 1 MB por nota), provavelmente por foto ou áudio embutido. ' +
+        'O texto está guardado neste aparelho. Ative o armazenamento de arquivos (Configurações) ou tire o arquivo grande da nota.');
+      return;
+    }
+    if (state.mode === 'cloud' && approxBytes > 700000) {
+      toast('Atenção: esta nota está grande (' + Math.round(approxBytes / 1024) +
+        ' KB) e perto do limite da nuvem. Fotos e áudios novos vão para o armazenamento de arquivos quando ele estiver ativo.');
+    }
+    recordVersion(n); // guarda a versão anterior antes de sobrescrever
+    upsertNote(patch);
+    editorState.dirty = false;
+    editorState.baseUpdatedAt = patch.updatedAt;
+    clearDraft(n.id);
+    recordWritingDay();
+    if (state.mode === 'cloud') saveDoc('notes', patch); else setSaveStatus('saved');
+    updateWordStats();
+  } finally {
+    editorState.saving = false;
+    if (editorState.saveQueued) {
+      editorState.saveQueued = false;
+      saveOpenNote();
+    }
   }
-  if (contentHtml.length > 900000 && state.mode === 'cloud') {
-    toast('Atenção: esta nota é muito grande (áudio embutido, por exemplo) e pode não caber no Firestore.');
-  }
-  const patch = {
-    ...n, title: $('#note-title').value.trim(),
-    contentHtml: contentHtml, contentText: contentText,
-    notebookId: $('#note-notebook').value || null,
-    priority: $('#note-priority').value || null,
-    dueDate: $('#note-due').value || null,
-    recurrence: $('#note-recurrence').value || null,
-    wordGoal: $('#note-goal').value ? parseInt($('#note-goal').value, 10) : null,
-    reminderAt: $('#note-reminder').value ? new Date($('#note-reminder').value).toISOString() : null,
-    hasChecklist: cleanHtml.includes('type="checkbox"') || cleanHtml.includes("type='checkbox'"),
-    updatedAt: nowIso()
-  };
-  recordVersion(n); // guarda a versão anterior antes de sobrescrever
-  upsertNote(patch);
-  if (state.mode === 'cloud') saveDoc('notes', patch); else setSaveStatus('saved');
-  updateWordStats();
 }
 function htmlToMarkdown(html) {
   const div = document.createElement('div'); div.innerHTML = html || '';
@@ -1221,8 +1645,9 @@ function archiveNote(n) {
 /* ---------------- exportar / importar / backup ---------------- */
 function backupData() {
   return {
-    app: 'Caderno Verde', version: 2, exportedAt: nowIso(),
-    notebooks: state.notebooks, notes: state.notes
+    app: 'Caderno Verde', version: 3, exportedAt: nowIso(),
+    notebooks: state.notebooks, notes: state.notes,
+    personalTemplates: personalTemplates, prefs: prefs, settings: state.settings
   };
 }
 async function exportBackupZip() {
@@ -1281,9 +1706,10 @@ function parseEnex(xmlText, fileName) {
       return '<input type="checkbox"' + (checked ? ' checked="checked"' : '') + ' /> ';
     }).replace(/<\/?en-media[^>]*>/gi, '');
     const tags = Array.from(node.querySelectorAll('tag')).map((t) => (t.textContent || '').trim().slice(0, 40)).filter(Boolean);
+    const cleanContent = sanitizeHtml(contentRaw || '<p></p>');
     return normalizeNote({
       id: uid(), notebookId: notebook.id, title: title,
-      contentHtml: contentRaw || '<p></p>', contentText: plainTextOf(contentRaw),
+      contentHtml: cleanContent, contentText: plainTextOf(cleanContent),
       tags: tags, isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
       priority: null, dueDate: null, recurrence: null, wordGoal: null,
       reminderAt: null, trashedAt: null,
@@ -1334,8 +1760,26 @@ function importBackupJson(data) {
   data.notes.forEach((n) => {
     const existing = state.notes.find((x) => x.id === n.id);
     if (existing && new Date(existing.updatedAt) >= new Date(n.updatedAt || 0)) { skipped++; return; }
-    upsertNote(n); if (state.mode === 'cloud') saveDoc('notes', n); added++;
+    // Backup de fora passa pela mesma limpeza do colar (menos nota com senha,
+    // cujo conteúdo criptografado não pode ser mexido).
+    const safe = isEncryptedHtml(n.contentHtml) ? n : { ...n, contentHtml: sanitizeHtml(n.contentHtml || '') };
+    upsertNote(safe); if (state.mode === 'cloud') saveDoc('notes', safe); added++;
   });
+  // Backup completo também traz modelos, aparência e configurações.
+  if (Array.isArray(data.personalTemplates) && data.personalTemplates.length) {
+    data.personalTemplates.forEach((t) => {
+      if (!personalTemplates.some((x) => x.id === t.id)) { personalTemplates.push(t); persistTemplate(t); }
+    });
+    savePersonalTemplatesLocal();
+  }
+  if (data.prefs && typeof data.prefs === 'object') {
+    Object.assign(prefs, data.prefs);
+    savePrefs(); applyPrefs();
+  }
+  if (data.settings && typeof data.settings === 'object') {
+    state.settings = { ...state.settings, ...data.settings };
+    saveSettings();
+  }
   renderAll();
   toast('Backup importado: ' + added + ' item(ns) adicionado(s)/atualizado(s), ' + skipped + ' já estavam iguais.');
 }
@@ -1357,12 +1801,37 @@ function modalRow(label, rightEl) {
   row.appendChild(span); row.appendChild(rightEl);
   return row;
 }
+/* Opções de caderno para os seletores, com subcaderno indentado (↳). */
+function notebookOptionsHtml(selectedId) {
+  const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
+  const roots = state.notebooks.filter((nb) => !nb.parentId || !state.notebooks.some((x) => x.id === nb.parentId)).sort(byName);
+  let html = '<option value=""' + (!selectedId ? ' selected' : '') + '>Caixa de entrada</option>';
+  roots.forEach((nb) => {
+    html += '<option value="' + nb.id + '"' + (selectedId === nb.id ? ' selected' : '') + '>' +
+      esc((nb.icon || '📗') + ' ' + nb.name) + '</option>';
+    state.notebooks.filter((x) => x.parentId === nb.id).sort(byName).forEach((child) => {
+      html += '<option value="' + child.id + '"' + (selectedId === child.id ? ' selected' : '') + '>↳ ' +
+        esc((child.icon || '📗') + ' ' + child.name) + '</option>';
+    });
+  });
+  return html;
+}
 function openNotebookModal(nb) {
   const wrap = document.createElement('div');
+  const hasChildren = state.notebooks.some((x) => x.parentId === nb.id);
+  const parentOptions = '<option value="">Nenhum (caderno principal)</option>' +
+    state.notebooks
+      .filter((x) => x.id !== nb.id && !x.parentId)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+      .map((x) => '<option value="' + x.id + '"' + (nb.parentId === x.id ? ' selected' : '') + '>' +
+        esc((x.icon || '📗') + ' ' + x.name) + '</option>').join('');
   wrap.innerHTML =
     '<label>Nome do caderno<input id="m-nb-name" type="text" maxlength="60" value="' + esc(nb.name) + '"></label>' +
     '<label>Ícone<select id="m-nb-icon">' + NOTEBOOK_ICONS.map((i) => '<option value="' + i + '"' + (nb.icon === i ? ' selected' : '') + '>' + i + '</option>').join('') + '</select></label>' +
-    '<label>Cor<select id="m-nb-color">' + NOTEBOOK_COLORS.map((c) => '<option value="' + c + '"' + (nb.color === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></label>';
+    '<label>Cor<select id="m-nb-color">' + NOTEBOOK_COLORS.map((c) => '<option value="' + c + '"' + (nb.color === c ? ' selected' : '') + '>' + c + '</option>').join('') + '</select></label>' +
+    (hasChildren
+      ? '<p class="muted">Este caderno tem subcadernos, então ele fica como caderno principal.</p>'
+      : '<label>Dentro de qual caderno (subcaderno)<select id="m-nb-parent">' + parentOptions + '</select></label>');
   const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'btn-ghost';
   pinBtn.textContent = nb.isPinned ? '📌 Desafixar do topo' : '📌 Fixar no topo';
   pinBtn.addEventListener('click', () => {
@@ -1390,7 +1859,11 @@ function openNotebookModal(nb) {
   saveBtn.addEventListener('click', () => {
     const name = wrap.querySelector('#m-nb-name').value.trim();
     if (!name) { toast('Dê um nome ao caderno.'); return; }
-    const patch = { ...nb, name: name, icon: wrap.querySelector('#m-nb-icon').value, color: wrap.querySelector('#m-nb-color').value, updatedAt: nowIso() };
+    const parentSel = wrap.querySelector('#m-nb-parent');
+    const patch = { ...nb, name: name, icon: wrap.querySelector('#m-nb-icon').value,
+      color: wrap.querySelector('#m-nb-color').value,
+      parentId: parentSel ? (parentSel.value || null) : (nb.parentId || null),
+      updatedAt: nowIso() };
     upsertNotebook(patch); if (state.mode === 'cloud') saveDoc('notebooks', patch);
     closeModal(); renderAll(); toast('Caderno atualizado.');
   });
@@ -1402,12 +1875,23 @@ function openNotebookModal(nb) {
       const p = { ...n, notebookId: null, updatedAt: nowIso() };
       upsertNote(p); if (state.mode === 'cloud') saveDoc('notes', p);
     });
+    state.notebooks.filter((x) => x.parentId === nb.id).forEach((child) => {
+      const p = { ...child, parentId: null, updatedAt: nowIso() };
+      upsertNotebook(p); if (state.mode === 'cloud') saveDoc('notebooks', p);
+    });
     state.notebooks = state.notebooks.filter((x) => x.id !== nb.id);
     if (state.mode === 'cloud') deleteDoc('notebooks', nb.id); else persist();
     if (state.viewNotebookId === nb.id) { state.view = 'home'; state.viewNotebookId = null; }
     closeModal(); renderAll(); toast('Caderno excluído.');
   });
-  wrap.appendChild(pinBtn); wrap.appendChild(dupBtn); wrap.appendChild(saveBtn); wrap.appendChild(delBtn);
+  const printBtn = document.createElement('button'); printBtn.type = 'button'; printBtn.className = 'btn-ghost';
+  printBtn.textContent = '🖨️ Imprimir caderno inteiro';
+  printBtn.addEventListener('click', () => { closeModal(); printNotebook(nb.id); });
+  const enexBtn = document.createElement('button'); enexBtn.type = 'button'; enexBtn.className = 'btn-ghost';
+  enexBtn.textContent = '🐘 Exportar caderno (.enex, volta ao Evernote)';
+  enexBtn.addEventListener('click', () => { closeModal(); exportNotebookEnex(nb.id); });
+  wrap.appendChild(pinBtn); wrap.appendChild(dupBtn); wrap.appendChild(printBtn);
+  wrap.appendChild(enexBtn); wrap.appendChild(saveBtn); wrap.appendChild(delBtn);
   openModal('Configurar caderno', wrap);
 }
 /* Mover nota(s) para outro caderno (igual ao NotaViva).
@@ -1421,9 +1905,15 @@ function openMoveModal(ids) {
     : (currentNote() ? [currentNote()] : []);
   if (!notes.length) { toast('Selecione notas fora da lixeira primeiro.'); return; }
   const wrap = document.createElement('div');
-  const targets = [{ id: null, name: '📥 Caixa de entrada', icon: '' }].concat(
-    state.notebooks.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
-  );
+  const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
+  const ordered = [];
+  state.notebooks.filter((nb) => !nb.parentId || !state.notebooks.some((x) => x.id === nb.parentId))
+    .sort(byName).forEach((nb) => {
+      ordered.push(nb);
+      state.notebooks.filter((x) => x.parentId === nb.id).sort(byName)
+        .forEach((child) => ordered.push({ ...child, name: '↳ ' + child.name }));
+    });
+  const targets = [{ id: null, name: '📥 Caixa de entrada', icon: '' }].concat(ordered);
   if (!targets.length) { toast('Crie um caderno primeiro.'); return; }
   wrap.innerHTML = batch
     ? '<p class="muted">Escolha para onde vão as ' + notes.length + ' notas selecionadas.</p>'
@@ -1470,7 +1960,9 @@ function graphLinkIds(html) {
   return ids;
 }
 function openGraphModal() {
-  const all = activeNotes().slice(0, 60);
+  const totalNotes = activeNotes().length;
+  const all = activeNotes()
+    .slice().sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 60);
   if (!all.length) { toast('Crie algumas notas primeiro para ver o grafo.'); return; }
   const wrap = document.createElement('div');
   wrap.className = 'graph-wrap';
@@ -1483,7 +1975,9 @@ function openGraphModal() {
     '</div>' +
     '<p id="graph-head" class="muted graph-head"></p>' +
     '<div class="graph-scroll"><svg id="graph-svg" viewBox="0 0 720 480" role="img" aria-label="Grafo de notas"></svg></div>' +
-    '<p class="muted graph-legend">Linha verde grossa: link dentro de uma nota apontando para outra · Linha cinza tracejada: notas com a mesma #etiqueta · Clique num nó para abrir a nota.</p>';
+    '<p class="muted graph-legend">Linha verde grossa: link dentro de uma nota apontando para outra · Linha cinza tracejada: notas com a mesma #etiqueta · Clique num nó para abrir a nota.</p>' +
+    (totalNotes > 60 ? '<p class="muted graph-legend">⚠️ Você tem ' + totalNotes + ' notas: o grafo mostra as 60 mais recentes para não virar uma bagunça. Use o filtro para achar as outras.</p>' : '') +
+    '<div class="graph-legend-nb" id="graph-legend-nb"></div>';
   const W = 720, H = 480, CX = 360, CY = 240, R = 177;
   let zoom = 1;
   const nbColor = (n) => {
@@ -1496,12 +1990,36 @@ function openGraphModal() {
     const visible = q
       ? all.filter((n) => norm((n.title || '') + ' ' + (n.tags || []).join(' ')).includes(q))
       : all.slice();
-    const pos = new Map();
-    visible.forEach((n, i) => {
-      const a = (i / Math.max(visible.length, 1)) * Math.PI * 2 - Math.PI / 2;
-      const r = visible.length > 20 && i % 2 === 1 ? R * 0.68 : R;
-      pos.set(n.id, { x: CX + r * Math.cos(a), y: CY + r * Math.sin(a) });
+    // Agrupa por caderno: cada caderno ganha um pedaço do círculo.
+    const groups = new Map();
+    visible.forEach((n) => {
+      const key = n.notebookId || '__inbox';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
     });
+    const groupKeys = Array.from(groups.keys());
+    const pos = new Map();
+    groupKeys.forEach((key, gi) => {
+      const members = groups.get(key);
+      const centerAngle = (gi / Math.max(groupKeys.length, 1)) * Math.PI * 2 - Math.PI / 2;
+      const spread = Math.min(1.6, (members.length / Math.max(visible.length, 1)) * Math.PI * 2);
+      members.forEach((n, i) => {
+        const a = members.length === 1 ? centerAngle
+          : centerAngle - spread / 2 + (i / (members.length - 1)) * spread;
+        const r = members.length > 8 && i % 2 === 1 ? R * 0.66 : R;
+        pos.set(n.id, { x: CX + r * Math.cos(a), y: CY + r * Math.sin(a) });
+      });
+    });
+    const legend = wrap.querySelector('#graph-legend-nb');
+    if (legend) {
+      legend.innerHTML = groupKeys.map((key) => {
+        const nb = state.notebooks.find((x) => x.id === key);
+        const name = nb ? nb.name : 'Caixa de entrada';
+        const color = nb ? nb.color : '#00a82d';
+        return '<span class="graph-legend-item"><i style="background:' + esc(color) + '"></i>' +
+          esc(name) + ' (' + groups.get(key).length + ')</span>';
+      }).join('');
+    }
     const linkEdges = new Map();
     visible.forEach((n) => {
       graphLinkIds(n.contentHtml).forEach((targetId) => {
@@ -1649,8 +2167,13 @@ async function openLockModal() {
       if (!pw || pw.length < 4) { toast('A senha precisa ter pelo menos 4 caracteres.'); return; }
       if (pw !== pw2) { toast('As senhas não são iguais.'); return; }
       try {
-        const html = $('#note-editor').innerHTML;
+        const edEl = $('#note-editor');
+        syncCheckboxAttrs(edEl);
+        const html = cleanEditorHtml(edEl);
         const enc = await encryptHtml(html, pw);
+        // As versões antigas guardavam o texto legível: apaga todas ao proteger.
+        deleteLocalVersions(n.id);
+        deleteCloudVersions(n.id);
         notePasswords[n.id] = pw; decryptedCache[n.id] = html;
         const patch = { ...n, isLocked: true, contentHtml: enc, contentText: '🔒 Nota protegida por senha', updatedAt: nowIso() };
         upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
@@ -1682,7 +2205,7 @@ function openSettingsModal() {
   pinBtn.addEventListener('click', async () => {
     const pin = pinSection.querySelector('#m-set-pin').value;
     if (!/^\d{4,12}$/.test(pin)) { toast('O PIN precisa ter de 4 a 12 dígitos.'); return; }
-    try { localStorage.setItem(PIN_KEY, await hashPin(pin)); } catch (e) {}
+    safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN');
     closeModal(); toast('PIN ativado neste aparelho.');
   });
   const pinRemove = document.createElement('button'); pinRemove.type = 'button'; pinRemove.className = 'btn-ghost';
@@ -1731,10 +2254,10 @@ function paletteCommands() {
     { kind: 'Ação', label: 'Instalar aplicativo (PWA)', run: () => installPwa() }
   ];
   state.notebooks.forEach((nb) => cmds.push({ kind: 'Caderno', label: (nb.icon || '📗') + ' ' + nb.name, run: () => { state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll(); } }));
-  activeNotes().slice(0, 50).forEach((n) => cmds.push({ kind: 'Nota', label: n.title || 'Sem título', hint: snippet(n.contentHtml).slice(0, 40), run: () => openNote(n.id) }));
+  activeNotes().forEach((n) => cmds.push({ kind: 'Nota', label: n.title || 'Sem título', hint: snippetOf(n).slice(0, 40), run: () => openNote(n.id) }));
   return cmds.concat(extraPaletteCommands());
 }
-function goView(view) { state.view = view; state.viewNotebookId = null; state.viewTag = null; state.openNoteId = null; renderAll(); }
+function goView(view) { state.view = view; state.viewNotebookId = null; state.viewTag = null; state.openNoteId = null; renderAll(); pushHistoryState(); }
 function openPalette() {
   $('#palette-overlay').classList.remove('hidden');
   const input = $('#palette-input'); input.value = '';
@@ -1744,7 +2267,8 @@ function openPalette() {
 function closePalette() { $('#palette-overlay').classList.add('hidden'); }
 function renderPalette(q) {
   const query = norm(q.trim());
-  paletteItems = paletteCommands().filter((c) => !query || norm(c.label + ' ' + (c.hint || '')).includes(query)).slice(0, 30);
+  const all = paletteCommands().filter((c) => !query || norm(c.label + ' ' + (c.hint || '')).includes(query));
+  paletteItems = all.slice(0, 30);
   paletteIndex = 0;
   const ul = $('#palette-list'); ul.innerHTML = '';
   if (!paletteItems.length) { ul.innerHTML = '<li class="muted">Nada encontrado.</li>'; return; }
@@ -1756,6 +2280,12 @@ function renderPalette(q) {
     li.addEventListener('click', () => { closePalette(); item.run(); });
     ul.appendChild(li);
   });
+  if (all.length > paletteItems.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = '… e mais ' + (all.length - paletteItems.length) + ' resultado(s). Continue digitando para filtrar.';
+    ul.appendChild(li);
+  }
 }
 function paletteMove(delta) {
   if (!paletteItems.length) return;
@@ -1786,18 +2316,28 @@ async function toggleAudioRecording(btn) {
     audioChunks = [];
     mediaRecorder = new MediaRecorder(stream);
     mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size) audioChunks.push(e.data); };
-    mediaRecorder.onstop = () => {
+    mediaRecorder.onstop = async () => {
       stream.getTracks().forEach((t) => t.stop());
       const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-      if (blob.size > 2 * 1024 * 1024) { toast('Áudio muito longo (limite ~2 MB por gravação). Grave em trechos menores.'); return; }
-      const reader = new FileReader();
-      reader.onload = () => {
+      if (blob.size > 25 * 1024 * 1024) { toast('Áudio muito longo (limite de 25 MB por gravação). Grave em trechos menores.'); return; }
+      const insertAudio = (src) => {
         const ed = $('#note-editor');
         ed.focus();
-        document.execCommand('insertHTML', false, '<p><audio controls src="' + reader.result + '"></audio></p><p></p>');
+        document.execCommand('insertHTML', false, '<p><audio controls src="' + src + '"></audio></p><p></p>');
         scheduleSave();
-        toast('Áudio inserido na nota.');
       };
+      // Com Storage ativo, o áudio vai para a nuvem e a nota guarda o link.
+      const ext = (mediaRecorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+      const url = await uploadBlobToStorage(blob, 'audio-' + Date.now() + '.' + ext);
+      if (url) { insertAudio(url); toast('Áudio guardado na nuvem e inserido na nota.'); return; }
+      // Sem Storage, o áudio vai embutido: acima de ~600 KB não cabe na nota.
+      if (state.mode === 'cloud' && blob.size > 600 * 1024) {
+        toast('⚠️ Este áudio é grande demais para ficar dentro da nota na nuvem. ' +
+          'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) ou grave trechos mais curtos.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => { insertAudio(reader.result); toast('Áudio inserido na nota.'); };
       reader.readAsDataURL(blob);
     };
     mediaRecorder.start();
@@ -1815,9 +2355,28 @@ function bindEvents() {
   $('#btn-logout').addEventListener('click', signOut);
   $('#btn-pin-unlock').addEventListener('click', unlockWithPin);
   $('#pin-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockWithPin(); });
-  $('#btn-pin-forgot').addEventListener('click', () => {
-    if (!confirm('Remover o PIN deste aparelho? As notas não são apagadas.')) return;
+  $('#btn-pin-forgot').addEventListener('click', async () => {
+    // Remover o PIN exige provar que é o dono: no modo nuvem, entrar de novo
+    // com o Google. Sem isso, qualquer pessoa com o aparelho na mão removeria.
+    if (state.mode === 'cloud' && auth && auth.currentUser) {
+      if (!confirm('Para remover o PIN, confirme que é você entrando de novo com o Google. Continuar?')) return;
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        await auth.currentUser.reauthenticateWithPopup(provider);
+      } catch (e) {
+        toast('Não foi possível confirmar sua identidade. O PIN continua ativo.');
+        return;
+      }
+    } else {
+      // Modo local não tem conta para confirmar: pede a palavra REMOVER,
+      // para pelo menos não ser um toque acidental. (Limitação documentada
+      // nas configurações: no modo local o PIN é só uma porteira.)
+      const typed = prompt('Modo local: para remover o PIN deste aparelho, digite REMOVER:');
+      if ((typed || '').trim().toUpperCase() !== 'REMOVER') { toast('PIN mantido.'); return; }
+    }
     try { localStorage.removeItem(PIN_KEY); } catch (e) {}
+    state.pinUnlocked = true;
+    try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
     $('#pin-screen').classList.add('hidden');
     $('#app').classList.remove('hidden');
     toast('PIN removido deste aparelho.');
@@ -1834,14 +2393,27 @@ function bindEvents() {
     goView(b.dataset.view);
     $('#search-input').value = ''; state.query = '';
   }));
+  let searchTimer = null;
   $('#search-input').addEventListener('input', (e) => {
-    state.query = e.target.value;
-    if (state.view === 'home') state.view = 'inbox';
-    renderList();
-    $('#view-home').classList.add('hidden');
-    document.body.dataset.mobilePanel = 'list';
+    const value = e.target.value;
+    const saveBtn = $('#btn-save-search');
+    if (saveBtn) saveBtn.classList.toggle('hidden', !value.trim());
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.query = value;
+      if (state.view === 'home' && value.trim()) state.view = 'inbox';
+      renderAll();
+      document.body.dataset.mobilePanel = 'list';
+    }, 180);
   });
-  $('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); openPalette(); } });
+  $('#search-input').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    // Enter na busca abre a primeira nota do resultado (não a paleta).
+    const first = filteredNotes()[0];
+    if (first) openNote(first.id);
+    else toast('Nenhuma nota encontrada para essa busca.');
+  });
   $('#sort-select').addEventListener('change', (e) => { state.sort = e.target.value; renderList(); });
   $('#btn-select-mode').addEventListener('click', () => {
     state.selectMode = !state.selectMode;
@@ -1902,11 +2474,7 @@ function bindEvents() {
     $('#scratchpad').value = '';
     openNote(note.id); toast('Rascunho transformado em nota.');
   });
-  $('#btn-back').addEventListener('click', () => {
-    if (state.openNoteId) saveOpenNote();
-    state.openNoteId = null; renderAll();
-    document.body.dataset.mobilePanel = 'list';
-  });
+  $('#btn-back').addEventListener('click', () => { goBackInApp(); });
   $('#note-title').addEventListener('input', scheduleSave);
   $('#note-notebook').addEventListener('change', scheduleSave);
   $('#note-priority').addEventListener('change', scheduleSave);
@@ -1956,6 +2524,14 @@ function bindEvents() {
       openChecklistTools();
     } else if (cmd === 'emoji') {
       openEmojiPicker();
+    } else if (cmd === 'dictate') {
+      toggleDictation(b);
+    } else if (cmd === 'draw') {
+      openDrawingModal();
+    } else if (cmd === 'attach') {
+      $('#tb-attach-file').click();
+    } else if (cmd === 'ocr') {
+      $('#tb-ocr-file').click();
     } else if (cmd.startsWith('formatBlock:')) {
       document.execCommand('formatBlock', false, cmd.split(':')[1]);
     } else if (cmd === 'removeFormat') {
@@ -2011,26 +2587,7 @@ function bindEvents() {
   $('#tb-image-file').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxW = 1200;
-        const scale = Math.min(1, maxW / img.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        restoreSelection();
-        document.execCommand('insertHTML', false, '<p><img src="' + dataUrl + '" alt=""></p><p></p>');
-        scheduleSave();
-        if (dataUrl.length > 700000) toast('Imagem grande: ela pode não sincronizar na nuvem.');
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+    if (file) insertImageFile(file);
   });
   const stateCmds = ['bold', 'italic', 'underline', 'strikeThrough', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull', 'subscript', 'superscript'];
   function updateToolbarState() {
@@ -2076,19 +2633,26 @@ function bindEvents() {
     }
   });
   $('#lock-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-unlock-note').click(); });
-  $('#btn-duplicate').addEventListener('click', () => {
+  $('#btn-duplicate').addEventListener('click', async () => {
     const n = currentNote(); if (!n) return;
-    saveOpenNote();
+    await saveOpenNote();
+    const edEl = $('#note-editor');
+    syncCheckboxAttrs(edEl);
     const copy = newNote({
-      title: (n.title || 'Sem título') + ' (cópia)', contentHtml: $('#note-editor').innerHTML,
-      contentText: $('#note-editor').textContent || '', tags: [...(n.tags || [])],
+      title: (n.title || 'Sem título') + ' (cópia)', contentHtml: cleanEditorHtml(edEl),
+      contentText: plainTextOf(cleanEditorHtml(edEl)), tags: [...(n.tags || [])],
       notebookId: n.notebookId, isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
       priority: n.priority, dueDate: n.dueDate, recurrence: n.recurrence, reminderAt: null
     });
     openNote(copy.id); toast('Nota duplicada.');
   });
   $('#btn-move').addEventListener('click', openMoveModal);
-  $('#btn-export').addEventListener('click', () => { const n = currentNote(); if (n) { saveOpenNote(); exportMarkdown({ ...n, contentHtml: $('#note-editor').innerHTML }); } });
+  $('#btn-export').addEventListener('click', async () => {
+    const n = currentNote(); if (!n) return;
+    await saveOpenNote();
+    const edEl = $('#note-editor'); syncCheckboxAttrs(edEl);
+    exportMarkdown({ ...n, contentHtml: cleanEditorHtml(edEl) });
+  });
   $('#btn-export-pdf').addEventListener('click', () => { saveOpenNote(); preparePrint(); window.print(); });
   $('#btn-trash').addEventListener('click', () => { const n = currentNote(); if (n) trashNote(n); });
   $('#btn-restore').addEventListener('click', () => { const n = currentNote(); if (n) restoreNote(n); });
@@ -2146,7 +2710,19 @@ function bindEvents() {
     if (mod && e.key.toLowerCase() === 'f' && state.openNoteId) { e.preventDefault(); openFindBar(); return; }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (state.openNoteId) saveOpenNote(); }
   });
-  window.addEventListener('beforeunload', () => { if (state.openNoteId) saveOpenNote(); });
+  // Fechar/esconder a página não pode perder o que foi digitado:
+  // grava o rascunho de emergência na hora e tenta salvar a nota.
+  const flushOnHide = () => {
+    if (!state.openNoteId) return;
+    writeDraft();
+    if (editorState.dirty) saveOpenNote();
+  };
+  window.addEventListener('beforeunload', flushOnHide);
+  window.addEventListener('pagehide', flushOnHide);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushOnHide();
+    else checkRemindersNow();
+  });
 }
 
 /* ---------------- boot ---------------- */
@@ -2166,7 +2742,7 @@ function boot() {
         if (!emailAllowed(user.email)) {
           signOut();
           const err = $('#login-error');
-          err.textContent = 'Este e-mail não está autorizado a abrir o Caderno Verde.';
+          err.textContent = emailDeniedMessage();
           err.classList.remove('hidden');
           return;
         }
@@ -2176,10 +2752,31 @@ function boot() {
         showLogin();
       }
     });
+  } else if (CFG.CONFIGURED) {
+    // Configurado, mas o SDK não carregou (sem internet na 1ª abertura, por
+    // exemplo): avisa com honestidade em vez de fingir que não há notas.
+    $('#btn-google').disabled = true;
+    $('#btn-google').title = 'A nuvem não carregou. Verifique a internet e recarregue.';
+    const warn = $('#firebase-warning');
+    if (warn) {
+      warn.classList.remove('hidden');
+      $('#firebase-warning-title').textContent = 'A nuvem não carregou desta vez.';
+      $('#firebase-warning-text').textContent =
+        'Suas notas continuam guardadas na nuvem — nada foi perdido. ' +
+        'Verifique a internet e recarregue a página para entrar com o Google. ' +
+        'Se preferir, use o aparelho sem login por enquanto (as notas daqui podem ser levadas para a nuvem depois).';
+    }
   } else {
     // Sem Firebase: o login com Google não funciona; o modo local é o caminho.
     $('#btn-google').disabled = true;
-    $('#btn-google').title = 'Configure o Firebase para ativar o login com Google';
+    $('#btn-google').title = 'A nuvem ainda não foi ativada neste caderno';
+    const warn = $('#firebase-warning');
+    if (warn) {
+      warn.classList.remove('hidden');
+      $('#firebase-warning-title').textContent = 'A nuvem ainda não foi ativada.';
+      $('#firebase-warning-text').textContent =
+        'Você pode usar o Caderno Verde neste aparelho: as notas ficam salvas só aqui e não sincronizam.';
+    }
   }
 }
 document.addEventListener('DOMContentLoaded', boot);
@@ -2214,7 +2811,7 @@ const prefs = Object.assign({
   printDate: true,
   printHideDone: false
 }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch (e) { return {}; } })());
-function savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) {} }
+function savePrefs() { safeSetItem(PREFS_KEY, JSON.stringify(prefs), 'a aparência'); syncPrefsToCloud(); }
 function applyPrefs() {
   const root = document.documentElement;
   if (prefs.theme && prefs.theme !== 'auto') root.dataset.theme = prefs.theme;
@@ -2257,7 +2854,7 @@ function restoreSession() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) {}
   if (!s) return;
-  const views = ['home', 'inbox', 'tasks', 'kanban', 'favorites', 'archived', 'reminders', 'recent', 'deadlines', 'trash', 'notebook'];
+  const views = ['home', 'inbox', 'tasks', 'alltasks', 'kanban', 'favorites', 'archived', 'reminders', 'recent', 'deadlines', 'trash', 'notebook'];
   if (views.includes(s.view)) state.view = s.view;
   if (s.viewNotebookId && state.notebooks.some((nb) => nb.id === s.viewNotebookId)) state.viewNotebookId = s.viewNotebookId;
   else if (state.view === 'notebook') state.view = 'home';
@@ -2277,7 +2874,7 @@ const CHIP_DEFS = [
       return new Date(n.updatedAt).toDateString() === t ||
         (n.dueDate && new Date(n.dueDate + 'T12:00:00').toDateString() === t);
     } },
-  { id: 'overdue', label: '⏰ Atrasada', test: (n) => !!n.dueDate && new Date(n.dueDate) < new Date(new Date().toDateString()) }
+  { id: 'overdue', label: '⏰ Atrasada', test: (n) => !!n.dueDate && n.dueDate < todayIsoLocal() }
 ];
 function chipMatches(id, n) {
   const def = CHIP_DEFS.find((c) => c.id === id);
@@ -2314,7 +2911,7 @@ function renderListProgress(list) {
   const el = $('#list-progress'); if (!el) return;
   let done = 0, total = 0;
   (list || []).forEach((n) => {
-    const p = getChecklistProgress(n.contentHtml);
+    const p = getChecklistProgress(n.contentHtml, n.id + '|' + n.updatedAt);
     if (p) { done += p.done; total += p.total; }
   });
   if (!total) { el.classList.add('hidden'); el.innerHTML = ''; return; }
@@ -2447,11 +3044,18 @@ function batchMerge() {
 function advanceDueDate() {
   const n = currentNote(); if (!n || !n.dueDate || !n.recurrence) return;
   const d = new Date(n.dueDate + 'T12:00:00');
+  const originalDay = d.getDate();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   let guard = 0;
   do {
     if (n.recurrence === 'weekly') d.setDate(d.getDate() + 7);
-    else d.setMonth(d.getMonth() + 1);
+    else {
+      // Mensal com trava no último dia do mês: 31/jan vira 28/fev, não 3/mar.
+      d.setDate(1);
+      d.setMonth(d.getMonth() + 1);
+      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(originalDay, lastDay));
+    }
     guard++;
   } while (d < today && guard < 60);
   const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -2476,11 +3080,24 @@ function syncCheckboxAttrs(root) {
     if (li) li.classList.toggle('done', cb.checked);
   });
 }
-/* HTML limpo para salvar: sem botões de enfeite do editor. */
+/* HTML limpo para salvar: sem botões de enfeite do editor e com o código
+ * original dos diagramas/fórmulas de volta (o desenho é só exibição). */
 function cleanEditorHtml(ed) {
   const clone = ed.cloneNode(true);
   clone.querySelectorAll('.no-save').forEach((el) => el.remove());
   clone.querySelectorAll('pre').forEach((pre) => pre.classList.remove('has-copy'));
+  clone.querySelectorAll('pre.mermaid').forEach((pre) => {
+    if (pre.dataset.source) pre.textContent = pre.dataset.source;
+    pre.removeAttribute('data-source');
+    pre.removeAttribute('data-rendered');
+    pre.removeAttribute('data-processed');
+    pre.removeAttribute('id');
+  });
+  clone.querySelectorAll('.math-block').forEach((el) => {
+    const tex = el.dataset.katex || '';
+    if (tex) el.textContent = '$$' + tex + '$$';
+    el.removeAttribute('data-rendered');
+  });
   return clone.innerHTML;
 }
 
@@ -2488,8 +3105,32 @@ function cleanEditorHtml(ed) {
 const PASTE_ALLOWED = {
   P: 1, BR: 1, DIV: 1, SPAN: 1, B: 1, STRONG: 1, I: 1, EM: 1, U: 1, S: 1, STRIKE: 1,
   H1: 1, H2: 1, H3: 1, H4: 1, UL: 1, OL: 1, LI: 1, BLOCKQUOTE: 1, PRE: 1, CODE: 1,
-  A: 1, IMG: 1, TABLE: 1, THEAD: 1, TBODY: 1, TR: 1, TH: 1, TD: 1, HR: 1, SUB: 1, SUP: 1, INPUT: 1
+  A: 1, IMG: 1, TABLE: 1, THEAD: 1, TBODY: 1, TR: 1, TH: 1, TD: 1, HR: 1, SUB: 1, SUP: 1, INPUT: 1,
+  AUDIO: 1, VIDEO: 1, MARK: 1, DETAILS: 1, SUMMARY: 1
 };
+/* Estilos seguros que sobrevivem ao colar (cor, marca-texto, alinhamento…).
+ * Qualquer outro estilo é removido; valores são validados um a um. */
+function sanitizeStyle(styleText) {
+  const allowed = {
+    'color': /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|[a-z]+)$/i,
+    'background-color': /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|[a-z]+)$/i,
+    'background': /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|[a-z]+)$/i,
+    'text-align': /^(left|right|center|justify)$/i,
+    'font-weight': /^(bold|bolder|normal|[1-9]00)$/i,
+    'font-style': /^(italic|normal)$/i,
+    'text-decoration': /^(underline|line-through|none)( (underline|line-through))*$/i,
+    'font-size': /^[\d.]+(px|em|rem|%)$/i
+  };
+  const kept = [];
+  String(styleText || '').split(';').forEach((decl) => {
+    const idx = decl.indexOf(':');
+    if (idx === -1) return;
+    const prop = decl.slice(0, idx).trim().toLowerCase();
+    const value = decl.slice(idx + 1).trim();
+    if (allowed[prop] && allowed[prop].test(value)) kept.push(prop + ': ' + value);
+  });
+  return kept.join('; ');
+}
 function sanitizeHtml(html) {
   const div = document.createElement('div');
   div.innerHTML = String(html || '');
@@ -2510,13 +3151,22 @@ function sanitizeHtml(html) {
       // Atributos: só os seguros.
       Array.from(child.attributes).forEach((attr) => {
         const name = attr.name.toLowerCase();
+        if (name === 'style') {
+          const clean = sanitizeStyle(attr.value);
+          if (clean) child.setAttribute('style', clean);
+          else child.removeAttribute('style');
+          return;
+        }
         const keep =
-          (tag === 'A' && name === 'href' && /^(https?:|mailto:|#nv-note:)/i.test(attr.value)) ||
-          (tag === 'A' && (name === 'data-note-id' || name === 'class')) ||
+          (tag === 'A' && name === 'href' && /^(https?:|mailto:|#nv-note:|data:(application|text)\/)/i.test(attr.value)) ||
+          (tag === 'A' && (name === 'data-note-id' || name === 'class' || name === 'download')) ||
           (tag === 'IMG' && name === 'src' && /^(data:image\/|https?:)/i.test(attr.value)) ||
           (tag === 'IMG' && name === 'alt') ||
+          ((tag === 'AUDIO' || tag === 'VIDEO') && name === 'src' && /^(data:(audio|video)\/|https?:)/i.test(attr.value)) ||
+          ((tag === 'AUDIO' || tag === 'VIDEO') && name === 'controls') ||
           (tag === 'INPUT' && (name === 'type' || name === 'checked')) ||
-          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid)/.test(attr.value)) ||
+          ((tag === 'TD' || tag === 'TH') && (name === 'colspan' || name === 'rowspan') && /^\d{1,2}$/.test(attr.value)) ||
+          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid|attachment|drawing)/.test(attr.value)) ||
           (tag === 'DIV' && name === 'data-katex');
         if (!keep) child.removeAttribute(attr.name);
       });
@@ -2527,23 +3177,38 @@ function sanitizeHtml(html) {
   walk(div);
   return div.innerHTML;
 }
-function insertImageDataUrl(dataUrl) {
+function insertImageHtml(src) {
   const ed = $('#note-editor');
   ed.focus();
-  document.execCommand('insertHTML', false, '<p><img src="' + dataUrl + '" alt=""></p><p></p>');
+  document.execCommand('insertHTML', false, '<p><img src="' + src + '" alt=""></p><p></p>');
   scheduleSave();
-  if (dataUrl.length > 700000) toast('Imagem grande: ela pode não sincronizar na nuvem.');
+}
+function insertImageDataUrl(dataUrl) {
+  // Sem armazenamento de arquivos, a imagem vai embutida na nota: se for
+  // grande demais para a nuvem, bloqueia com explicação (nunca em silêncio).
+  if (state.mode === 'cloud' && dataUrl.length > 800000) {
+    toast('⚠️ Esta imagem é grande demais para ficar dentro da nota na nuvem. ' +
+      'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) ou use uma imagem menor.');
+    return;
+  }
+  insertImageHtml(dataUrl);
+  if (dataUrl.length > 500000) toast('Imagem grande embutida na nota: ela ocupa boa parte do limite da nuvem.');
 }
 function insertImageFile(file) {
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
       const scale = Math.min(1, 1200 / img.width);
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      // Com Storage ativo: a foto vai para a nuvem e a nota guarda só o link.
+      const url = await uploadBlobToStorage(
+        await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82)),
+        'foto-' + Date.now() + '.jpg');
+      if (url) { insertImageHtml(url); toast('Foto guardada na nuvem e inserida na nota.'); return; }
       insertImageDataUrl(canvas.toDataURL('image/jpeg', 0.82));
     };
     img.src = reader.result;
@@ -2691,16 +3356,29 @@ function editorTextNodes() {
   while ((node = walker.nextNode())) nodes.push(node);
   return nodes;
 }
+/* Texto sem acentos e sem maiúsculas, com mapa de posições para o original
+ * (para localizar "cafe" e achar "café", igual à busca de notas). */
+function normWithMap(text) {
+  let out = '';
+  const map = [];
+  for (let i = 0; i < text.length; i++) {
+    const n = norm(text[i]);
+    for (let j = 0; j < n.length; j++) { out += n[j]; map.push(i); }
+  }
+  map.push(text.length);
+  return { text: out, map: map };
+}
 function computeFindHits(q) {
   findState.hits = [];
   findState.query = q;
   if (!q) return;
-  const needle = q.toLowerCase();
+  const needle = norm(q);
+  if (!needle) return;
   editorTextNodes().forEach((node) => {
-    const hay = node.textContent.toLowerCase();
+    const { text: hay, map } = normWithMap(node.textContent);
     let i = hay.indexOf(needle);
     while (i !== -1) {
-      findState.hits.push({ node: node, start: i, end: i + needle.length });
+      findState.hits.push({ node: node, start: map[i], end: map[i + needle.length] });
       i = hay.indexOf(needle, i + Math.max(needle.length, 1));
     }
   });
@@ -2770,14 +3448,17 @@ function replaceAllInNote() {
   const q = $('#find-input').value;
   if (!q) return;
   const replacement = $('#replace-input').value;
-  let count = 0;
-  editorTextNodes().forEach((node) => {
-    const parts = node.textContent.split(q);
-    if (parts.length > 1) { count += parts.length - 1; node.textContent = parts.join(replacement); }
+  // Usa os mesmos acertos do localizar (sem acentos, sem maiúsculas),
+  // substituindo de trás para frente para não bagunçar as posições.
+  computeFindHits(q);
+  const hits = findState.hits.slice().reverse();
+  hits.forEach((hit) => {
+    const t = hit.node.textContent;
+    hit.node.textContent = t.slice(0, hit.start) + replacement + t.slice(hit.end);
   });
-  if (count) scheduleSave();
+  if (hits.length) scheduleSave();
   refreshFind(false);
-  toast(count ? count + ' ocorrência(s) substituída(s).' : 'Nada para substituir.');
+  toast(hits.length ? hits.length + ' ocorrência(s) substituída(s).' : 'Nada para substituir.');
 }
 
 /* ---------------- índice da nota e voltar ao topo ---------------- */
@@ -3025,6 +3706,39 @@ function editorKeydown(e) {
   if (e.ctrlKey && e.key === ';') { e.preventDefault(); insertDateTime(); return; }
   if (e.key === 'Tab') {
     e.preventDefault();
+    // Dentro de tabela, Tab pula para a próxima célula (Shift+Tab volta);
+    // na última célula, cria uma linha nova.
+    const selTab = window.getSelection();
+    const anchorEl = selTab && selTab.anchorNode
+      ? (selTab.anchorNode.nodeType === 1 ? selTab.anchorNode : selTab.anchorNode.parentElement) : null;
+    const cell = anchorEl && anchorEl.closest ? anchorEl.closest('td, th') : null;
+    if (cell) {
+      const table = cell.closest('table');
+      const cells = Array.from(table.querySelectorAll('th, td'));
+      const idx = cells.indexOf(cell);
+      let target = cells[idx + (e.shiftKey ? -1 : 1)];
+      if (!target && !e.shiftKey) {
+        const row = cell.closest('tr');
+        const newRow = document.createElement('tr');
+        for (let i = 0; i < row.children.length; i++) {
+          const td = document.createElement('td');
+          td.innerHTML = '<br>';
+          newRow.appendChild(td);
+        }
+        row.parentElement.appendChild(newRow);
+        target = newRow.children[0];
+        scheduleSave();
+      }
+      if (target) {
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        range.collapse(false);
+        selTab.removeAllRanges(); selTab.addRange(range);
+        target.scrollIntoView({ block: 'nearest' });
+        showTableTools(table);
+      }
+      return;
+    }
     document.execCommand(e.shiftKey ? 'outdent' : 'indent', false, null);
     scheduleSave();
     return;
@@ -3381,7 +4095,11 @@ function openExportMenu() {
     ['🖨️ PDF / Imprimir', () => { preparePrint(); window.print(); }],
     ['✉️ Enviar nota por e-mail', () => {
       const subject = encodeURIComponent(n.title || 'Nota do Caderno Verde');
-      const body = encodeURIComponent(plainTextOf(html).slice(0, 6000));
+      const fullText = plainTextOf(html);
+      const body = encodeURIComponent(fullText.slice(0, 6000));
+      if (fullText.length > 6000) {
+        toast('⚠️ A nota é longa: o e-mail leva só os primeiros 6.000 caracteres. Para mandar inteira, exporte em Markdown ou ZIP e anexe.');
+      }
       window.location.href = 'mailto:?subject=' + subject + '&body=' + body;
     }],
     ['📋 Copiar com formatação', async () => {
@@ -3554,7 +4272,7 @@ let personalTemplates = (() => {
   try { return JSON.parse(localStorage.getItem(TEMPLATES_KEY) || '[]'); } catch (e) { return []; }
 })();
 function savePersonalTemplatesLocal() {
-  try { localStorage.setItem(TEMPLATES_KEY, JSON.stringify(personalTemplates)); } catch (e) {}
+  safeSetItem(TEMPLATES_KEY, JSON.stringify(personalTemplates), 'os modelos pessoais');
 }
 function subscribeTemplates() {
   if (state.mode !== 'cloud' || !db || !state.user) return;
@@ -3624,6 +4342,10 @@ function renderPersonalTemplates(grid) {
 function preparePrint() {
   const n = currentNote();
   const head = $('#print-header');
+  // O cabeçalho precisa morar dentro do painel do editor para aparecer na
+  // impressão (fora dele, a regra de visibilidade o escondia).
+  const pane = $('#editor-pane');
+  if (head && pane && head.parentElement !== pane) pane.insertBefore(head, pane.firstChild);
   if (head && n) {
     head.innerHTML = '<h1>' + esc(n.title || 'Sem título') + '</h1>' +
       (prefs.printDate ? '<p>Impresso em ' + new Date().toLocaleDateString('pt-BR') + ' · Caderno Verde</p>' : '') +
@@ -3665,7 +4387,7 @@ function webAuthnData() {
   try { return JSON.parse(localStorage.getItem(WEBAUTHN_KEY) || 'null'); } catch (e) { return null; }
 }
 function saveWebAuthnData(data) {
-  try { localStorage.setItem(WEBAUTHN_KEY, JSON.stringify(data)); } catch (e) {}
+  safeSetItem(WEBAUTHN_KEY, JSON.stringify(data), 'a digital/rosto');
 }
 async function biometricAvailable() {
   try {
@@ -3756,13 +4478,17 @@ let autoLockTimer = null;
 function armAutoLock() {
   clearTimeout(autoLockTimer);
   if (!prefs.autoLockMin) return;
-  autoLockTimer = setTimeout(() => {
+  autoLockTimer = setTimeout(async () => {
     if (!pinHash()) return;
     if ($('#app').classList.contains('hidden')) return;
     try { sessionStorage.removeItem('cv-pin-unlocked'); } catch (e) {}
     state.pinUnlocked = false;
-    if (state.openNoteId) saveOpenNote();
+    if (state.openNoteId) await saveOpenNote();
+    // Travar de verdade: notas com senha voltam a ficar fechadas.
+    Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
+    Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
     checkPinGate();
+    if (state.openNoteId) renderEditor();
     toast('Caderno travado por inatividade.');
   }, prefs.autoLockMin * 60 * 1000);
 }
@@ -4052,3 +4778,2324 @@ function initExtras() {
   bindResize('#resize-sidebar', 'sidebarWidth', 200, 420);
   bindResize('#resize-list', 'listWidth', 240, 560);
 }
+
+/* =====================================================================
+ * Extras 2 (2026-12-11): nunca perder texto, arquivos na nuvem, offline
+ * de verdade, lembretes que avisam, compartilhar para virar nota, busca
+ * de verdade, subcadernos, tarefas juntas e o restante da lista.
+ * ===================================================================== */
+
+/* ---------------- Firebase Storage: foto, áudio e anexo ----------------
+ * Com o Storage ativo, arquivos vão para users/{uid}/files/... e a nota
+ * guarda só o link. Sem Storage (ainda não ativado pelo dono), devolve
+ * null e quem chamou usa o comportamento embutido com avisos claros. */
+let storage = null;
+function initStorage() {
+  if (storage) return storage;
+  try {
+    if (FIREBASE_READY && typeof firebase !== 'undefined' && firebase.storage) {
+      storage = firebase.storage();
+    }
+  } catch (e) { storage = null; }
+  return storage;
+}
+function storageReady() {
+  return state.mode === 'cloud' && !!state.user && !!initStorage();
+}
+async function uploadBlobToStorage(blob, fileName) {
+  if (!blob || !storageReady()) return null;
+  try {
+    const safeName = String(fileName || 'arquivo').replace(/[^\w.\-]+/g, '-').slice(0, 80);
+    const ref = storage.ref('users/' + state.user.uid + '/files/' + Date.now() + '-' + safeName);
+    const snap = await Promise.race([
+      ref.put(blob),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('tempo esgotado')), 60000))
+    ]);
+    return await snap.ref.getDownloadURL();
+  } catch (e) {
+    console.warn('Storage indisponível (talvez ainda não ativado):', e && e.code ? e.code : e);
+    return null;
+  }
+}
+function fmtBytes(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(1).replace('.', ',') + ' MB';
+}
+/* Anexo de verdade (PDF, documento, planilha…): Storage ou, se couber,
+ * embutido como link de download dentro da nota. */
+async function insertAttachmentFile(file) {
+  if (!file) return;
+  if (file.size > 50 * 1024 * 1024) { toast('Arquivo muito grande (limite de 50 MB por anexo).'); return; }
+  const insertLink = (href) => {
+    const ed = $('#note-editor');
+    ed.focus();
+    document.execCommand('insertHTML', false,
+      '<p class="attachment"><span>📎</span><a href="' + esc(href) + '" download="' + esc(file.name) +
+      '" target="_blank" rel="noopener">' + esc(file.name) + '</a>' +
+      '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span></p><p></p>');
+    scheduleSave();
+  };
+  const url = await uploadBlobToStorage(file, file.name);
+  if (url) { insertLink(url); toast('Anexo guardado na nuvem e inserido na nota.'); return; }
+  if (state.mode === 'cloud' && file.size > 500 * 1024) {
+    toast('⚠️ Este arquivo é grande demais para ficar dentro da nota. ' +
+      'Ative o armazenamento de arquivos (Configurações → Fotos e anexos na nuvem) para anexar arquivos de verdade.');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => { insertLink(reader.result); toast('Anexo inserido na nota.'); };
+  reader.readAsDataURL(file);
+}
+
+/* ---------------- conflito entre aparelhos ---------------- */
+function resolveConflict(keepMine) {
+  const incoming = editorState.conflict;
+  editorState.conflict = null;
+  hideConflictBanner();
+  if (!incoming) return;
+  if (keepMine) {
+    editorState.baseUpdatedAt = incoming.updatedAt;
+    editorState.dirty = true;
+    saveOpenNote();
+    toast('Sua versão foi mantida e salva.');
+  } else {
+    const i = state.notes.findIndex((x) => x.id === incoming.id);
+    if (i >= 0) state.notes[i] = incoming; else state.notes.unshift(incoming);
+    editorState.dirty = false;
+    editorState.baseUpdatedAt = incoming.updatedAt;
+    clearDraft(incoming.id);
+    delete decryptedCache[incoming.id];
+    renderAll();
+    toast('Versão do outro aparelho carregada.');
+  }
+}
+
+/* ---------------- primeira sincronização: migração e boas-vindas ---------------- */
+let firstCloudHandled = false;
+function onFirstCloudLoad() {
+  if (firstCloudHandled) return;
+  firstCloudHandled = true;
+  maybeMigrateLocalNotes();
+  applyUrlParams();
+  maybeShowWelcome();
+}
+/* Notas criadas sem login não ficam presas: oferece levar para a nuvem. */
+function maybeMigrateLocalNotes() {
+  if (state.mode !== 'cloud' || !state.user) return;
+  const flagKey = 'caderno-verde-migrated-' + state.user.uid;
+  try { if (localStorage.getItem(flagKey)) return; } catch (e) {}
+  const local = loadLocal();
+  const localNotes = (local.notes || []).filter((n) => !n.trashedAt);
+  if (!localNotes.length) return;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<p>Você tem <strong>' + localNotes.length + ' nota(s)</strong> salvas só neste aparelho ' +
+    '(do uso sem login). Quer trazer essas notas para a sua nuvem, junto das outras?</p>' +
+    '<p class="muted">Nada é apagado deste aparelho; as notas são copiadas.</p>';
+  const yes = document.createElement('button');
+  yes.type = 'button'; yes.className = 'btn-primary'; yes.textContent = 'Trazer para a nuvem';
+  yes.addEventListener('click', () => {
+    const nbIdMap = {};
+    (local.notebooks || []).forEach((nb) => {
+      const existing = state.notebooks.find((x) => norm(x.name) === norm(nb.name));
+      if (existing) { nbIdMap[nb.id] = existing.id; return; }
+      const copy = { ...nb, id: uid(), parentId: null, updatedAt: nowIso() };
+      nbIdMap[nb.id] = copy.id;
+      upsertNotebook(copy); saveDoc('notebooks', copy);
+    });
+    let migrated = 0;
+    localNotes.forEach((n) => {
+      const copy = normalizeNote({
+        ...n, id: uid(),
+        notebookId: n.notebookId ? (nbIdMap[n.notebookId] || null) : null,
+        updatedAt: nowIso()
+      });
+      upsertNote(copy); saveDoc('notes', copy);
+      migrated++;
+    });
+    try { localStorage.setItem(flagKey, '1'); } catch (e) {}
+    closeModal(); renderAll();
+    toast(migrated + ' nota(s) trazida(s) para a nuvem. 🎉');
+  });
+  const no = document.createElement('button');
+  no.type = 'button'; no.className = 'btn-ghost'; no.textContent = 'Agora não';
+  no.addEventListener('click', () => {
+    try { localStorage.setItem(flagKey, 'later'); } catch (e) {}
+    closeModal();
+  });
+  wrap.appendChild(yes); wrap.appendChild(no);
+  openModal('📥 Notas deste aparelho', wrap);
+}
+
+/* ---------------- boas-vindas (primeiro uso) ---------------- */
+function maybeShowWelcome() {
+  let seen = false;
+  try { seen = !!localStorage.getItem('caderno-verde-welcome-v1'); } catch (e) {}
+  if (seen) return;
+  try { localStorage.setItem('caderno-verde-welcome-v1', '1'); } catch (e) {}
+  const wrap = document.createElement('div');
+  wrap.innerHTML =
+    '<div class="welcome-steps">' +
+    '<div class="step"><span class="step-num">1</span><span><strong>Crie notas</strong> com o botão verde “+ Nova nota” ou a tecla Alt+N. Tudo salva sozinho.</span></div>' +
+    '<div class="step"><span class="step-num">2</span><span><strong>Organize</strong> em cadernos (dá para ter subcadernos) e etiquetas, e ache tudo pela busca — ela entende várias palavras e filtros como <em>tag:casa</em>.</span></div>' +
+    '<div class="step"><span class="step-num">3</span><span><strong>Suas notas sincronizam</strong> entre celular e computador com o seu login Google. Só você abre este caderno.</span></div>' +
+    '</div>';
+  const example = document.createElement('button');
+  example.type = 'button'; example.className = 'btn-primary';
+  example.textContent = 'Criar uma nota de exemplo';
+  example.addEventListener('click', () => {
+    const note = newNote({
+      title: 'Bem-vindo ao Caderno Verde 📗',
+      tags: ['exemplo'],
+      contentHtml:
+        '<h2>Como usar</h2><p>Escreva aqui como num caderno de verdade: use os botões da barra para ' +
+        '<strong>negrito</strong>, <em>itálico</em>, <span style="background-color: #fff176">marca-texto</span> e títulos.</p>' +
+        '<h2>Tarefas</h2><ul class="checklist">' +
+        '<li><input type="checkbox"><span>Marcar esta tarefa como feita</span></li>' +
+        '<li><input type="checkbox"><span>Criar minha primeira nota</span></li>' +
+        '<li><input type="checkbox"><span>Apagar esta nota de exemplo quando não precisar mais</span></li></ul>' +
+        '<h2>Dicas rápidas</h2><p>Digite <strong>/</strong> no início da linha para inserir blocos. ' +
+        'A <strong>Nota de Hoje</strong> (na barra lateral) traz as tarefas que ficaram de ontem. ' +
+        'Cole texto de sites mantendo a formatação, e fotos direto na nota.</p>',
+      contentText: ''
+    });
+    note.contentText = plainTextOf(note.contentHtml);
+    saveNotePatch(note);
+    closeModal();
+    openNote(note.id);
+  });
+  const skip = document.createElement('button');
+  skip.type = 'button'; skip.className = 'btn-ghost'; skip.textContent = 'Começar sem exemplo';
+  skip.addEventListener('click', closeModal);
+  wrap.appendChild(example); wrap.appendChild(skip);
+  openModal('📗 Bem-vindo ao Caderno Verde', wrap);
+}
+
+/* ---------------- compartilhar para virar nota + atalhos do ícone ---------------- */
+let pendingUrlAction = null;
+function readUrlParams() {
+  try {
+    const params = new URLSearchParams(location.search);
+    const action = params.get('action');
+    const title = params.get('title') || '';
+    const text = params.get('text') || '';
+    const url = params.get('url') || '';
+    const noteId = params.get('note');
+    const snooze = params.get('snooze');
+    const snoozeMin = params.get('min');
+    if (action || title || text || url || noteId || snooze) {
+      pendingUrlAction = { action, title, text, url, noteId, snooze, snoozeMin };
+      history.replaceState(null, '', location.pathname);
+    }
+  } catch (e) {}
+}
+function applyUrlParams() {
+  if (!pendingUrlAction) return;
+  const p = pendingUrlAction;
+  pendingUrlAction = null;
+  if (p.snooze) { snoozeReminder(p.snooze, parseInt(p.snoozeMin, 10) || 10); return; }
+  if (p.noteId) {
+    if (state.notes.some((n) => n.id === p.noteId && !n.trashedAt)) openNote(p.noteId);
+    return;
+  }
+  if (p.action === 'new') { const n = newNote(); openNote(n.id); return; }
+  if (p.action === 'daily') { openDailyNote(); return; }
+  if (p.action === 'search') {
+    goView('inbox');
+    setTimeout(() => { const s = $('#search-input'); if (s) s.focus(); }, 80);
+    return;
+  }
+  if (p.title || p.text || p.url) {
+    const bodyParts = [];
+    if (p.text) bodyParts.push('<p>' + esc(p.text).replace(/\n/g, '<br>') + '</p>');
+    if (p.url) bodyParts.push('<p><a href="' + esc(p.url) + '">' + esc(p.url) + '</a></p>');
+    const html = bodyParts.join('') || '<p></p>';
+    const note = newNote({
+      title: (p.title || (p.text || '').split('\n')[0] || 'Nota compartilhada').slice(0, 120),
+      contentHtml: html, contentText: plainTextOf(html), tags: ['compartilhado']
+    });
+    openNote(note.id);
+    toast('Nota criada a partir do compartilhamento. 📥');
+  }
+}
+
+/* ---------------- rascunho da tela inicial (aparelho + nuvem) ---------------- */
+const SCRATCH_KEY = 'caderno-verde-scratchpad-v1';
+let scratchTimer = null;
+function loadScratchpadLocal() {
+  const el = $('#scratchpad');
+  if (!el) return;
+  try { el.value = localStorage.getItem(SCRATCH_KEY) || ''; } catch (e) {}
+}
+function subscribeScratchpadCloud() {
+  if (state.mode !== 'cloud' || !db || !state.user) return;
+  try {
+    const unsub = db.collection('users').doc(state.user.uid).collection('meta').doc('scratchpad')
+      .onSnapshot((doc) => {
+        const el = $('#scratchpad');
+        if (!el || !doc.exists) return;
+        const data = doc.data() || {};
+        if (document.activeElement !== el && typeof data.text === 'string' && el.value !== data.text) {
+          el.value = data.text;
+          safeSetItem(SCRATCH_KEY, data.text, 'o rascunho');
+        }
+      }, (e) => console.warn('Rascunho na nuvem indisponível:', e && e.code));
+    state.unsubscribers.push(unsub);
+  } catch (e) {}
+}
+function persistScratchpad() {
+  const el = $('#scratchpad');
+  if (!el) return;
+  safeSetItem(SCRATCH_KEY, el.value, 'o rascunho');
+  if (state.mode === 'cloud' && db && state.user) {
+    db.collection('users').doc(state.user.uid).collection('meta').doc('scratchpad')
+      .set({ text: el.value, updatedAt: nowIso() })
+      .catch((e) => console.warn('Não foi possível sincronizar o rascunho:', e && e.code));
+  }
+}
+
+/* ---------------- aparência e configurações sincronizadas ---------------- */
+let prefsCloudReady = false;
+let prefsSyncTimer = null;
+const PREFS_SYNC_KEYS = ['theme', 'accent', 'editorFont', 'fontSize', 'lineHeight', 'spellcheck',
+  'compactToolbar', 'privacyBlur', 'simpleMode', 'typewriter', 'autoLockMin', 'listMode',
+  'printTags', 'printDate', 'printHideDone', 'savedSearches', 'dailyWordGoal', 'collapsedNotebooks',
+  'notifications'];
+function syncPrefsToCloud() {
+  if (!prefsCloudReady || state.mode !== 'cloud' || !db || !state.user) return;
+  clearTimeout(prefsSyncTimer);
+  prefsSyncTimer = setTimeout(() => {
+    const data = { updatedAt: nowIso(), settings: state.settings };
+    PREFS_SYNC_KEYS.forEach((k) => { if (prefs[k] !== undefined) data[k] = prefs[k]; });
+    db.collection('users').doc(state.user.uid).collection('meta').doc('prefs')
+      .set(cleanDoc(data))
+      .catch((e) => console.warn('Não foi possível sincronizar a aparência:', e && e.code));
+  }, 800);
+}
+function subscribePrefsCloud() {
+  if (state.mode !== 'cloud' || !db || !state.user) return;
+  try {
+    const unsub = db.collection('users').doc(state.user.uid).collection('meta').doc('prefs')
+      .onSnapshot((doc) => {
+        prefsCloudReady = true;
+        if (!doc.exists) { syncPrefsToCloud(); return; }
+        const data = doc.data() || {};
+        let changed = false;
+        PREFS_SYNC_KEYS.forEach((k) => {
+          if (data[k] !== undefined && JSON.stringify(data[k]) !== JSON.stringify(prefs[k])) {
+            prefs[k] = data[k]; changed = true;
+          }
+        });
+        if (data.settings && typeof data.settings === 'object') {
+          state.settings = { ...state.settings, ...data.settings };
+          safeSetItem(SETTINGS_KEY, JSON.stringify(state.settings), 'as configurações');
+        }
+        if (changed) {
+          safeSetItem(PREFS_KEY, JSON.stringify(prefs), 'a aparência');
+          applyPrefs(); renderSidebar(); renderList();
+        }
+      }, (e) => { prefsCloudReady = true; console.warn('Aparência na nuvem indisponível:', e && e.code); });
+    state.unsubscribers.push(unsub);
+  } catch (e) { prefsCloudReady = true; }
+}
+
+/* ---------------- histórico de versões na nuvem ---------------- */
+const cloudVersionTimers = {};
+function recordCloudVersion(note) {
+  if (state.mode !== 'cloud' || !db || !state.user || !note || note.isLocked) return;
+  clearTimeout(cloudVersionTimers[note.id]);
+  cloudVersionTimers[note.id] = setTimeout(async () => {
+    try {
+      const ref = db.collection('users').doc(state.user.uid).collection('versions').doc(note.id);
+      const doc = await ref.get();
+      const list = doc.exists && Array.isArray(doc.data().list) ? doc.data().list : [];
+      const last = list[0];
+      if (last && last.contentHtml === note.contentHtml && last.title === note.title) return;
+      if (last && (Date.now() - new Date(last.savedAt).getTime()) < 5 * 60 * 1000) return;
+      list.unshift({
+        id: uid(), savedAt: nowIso(), title: note.title || '',
+        contentHtml: note.contentHtml || '', contentText: note.contentText || ''
+      });
+      await ref.set({ list: list.slice(0, 10), updatedAt: nowIso() });
+    } catch (e) { console.warn('Versão na nuvem indisponível:', e && e.code); }
+  }, 1500);
+}
+async function fetchCloudVersions(noteId) {
+  if (state.mode !== 'cloud' || !db || !state.user) return [];
+  try {
+    const doc = await db.collection('users').doc(state.user.uid).collection('versions').doc(noteId).get();
+    return doc.exists && Array.isArray(doc.data().list) ? doc.data().list : [];
+  } catch (e) { return []; }
+}
+function deleteLocalVersions(noteId) {
+  const map = loadVersions();
+  if (map[noteId]) { delete map[noteId]; saveVersions(map); }
+}
+function deleteCloudVersions(noteId) {
+  if (state.mode !== 'cloud' || !db || !state.user) return;
+  db.collection('users').doc(state.user.uid).collection('versions').doc(noteId)
+    .delete().catch(() => {});
+}
+
+/* ---------------- botão voltar do Android / histórico ---------------- */
+let expectedPops = 0;
+let modalPushed = false;
+function pushHistoryState(extra) {
+  try {
+    history.pushState({
+      cv: true, view: state.view, note: state.openNoteId,
+      modal: !!(extra && extra.modal)
+    }, '');
+  } catch (e) {}
+}
+function goBackInApp() {
+  if (state.openNoteId) saveOpenNote();
+  if (history.state && history.state.cv && history.state.note) {
+    history.back();
+    return;
+  }
+  state.openNoteId = null;
+  editorState.noteId = null;
+  renderAll();
+  document.body.dataset.mobilePanel = 'list';
+}
+window.addEventListener('popstate', (e) => {
+  if (expectedPops > 0) { expectedPops--; return; }
+  const st = e.state || {};
+  // Janela aberta: voltar fecha a janela primeiro.
+  if (!$('#modal-overlay').classList.contains('hidden')) {
+    modalPushed = false;
+    closeModal(true);
+    return;
+  }
+  if (!$('#palette-overlay').classList.contains('hidden')) { closePalette(); return; }
+  if (!$('#slides-overlay').classList.contains('hidden')) { closeSlides(); return; }
+  if (st.note && st.note !== state.openNoteId) {
+    if (state.notes.some((n) => n.id === st.note && !n.trashedAt)) {
+      const id = st.note;
+      state.openNoteId = id;
+      editorState.noteId = id;
+      editorState.dirty = false;
+      const n = currentNote();
+      editorState.baseUpdatedAt = n ? n.updatedAt : null;
+      renderAll();
+      return;
+    }
+  }
+  if (!st.note && state.openNoteId) {
+    if (editorState.dirty) saveOpenNote();
+    state.openNoteId = null;
+    editorState.noteId = null;
+    renderAll();
+    document.body.dataset.mobilePanel = 'list';
+    return;
+  }
+  if (st.view && st.view !== state.view) {
+    state.view = st.view;
+    state.openNoteId = null;
+    renderAll();
+  }
+});
+
+/* Janelas: foco preso dentro, devolvido ao fechar, voltar fecha. */
+const _openModal = openModal;
+let lastFocusedBeforeModal = null;
+openModal = function (title, bodyEl, wide) {
+  lastFocusedBeforeModal = document.activeElement;
+  _openModal(title, bodyEl, wide);
+  if (!modalPushed) { pushHistoryState({ modal: true }); modalPushed = true; }
+  const box = $('.modal-box');
+  const focusables = box.querySelectorAll('button, input, select, textarea, [tabindex]');
+  const first = box.querySelector('input, select, textarea') || focusables[0];
+  if (first) setTimeout(() => first.focus(), 40);
+};
+const _closeModal = closeModal;
+closeModal = function (fromPop) {
+  const wasOpen = !$('#modal-overlay').classList.contains('hidden');
+  _closeModal();
+  if (wasOpen && modalPushed && !fromPop) {
+    modalPushed = false;
+    expectedPops++;
+    try { history.back(); } catch (e) { expectedPops = 0; }
+  } else if (fromPop) {
+    modalPushed = false;
+  }
+  if (lastFocusedBeforeModal && lastFocusedBeforeModal.focus) {
+    try { lastFocusedBeforeModal.focus(); } catch (e) {}
+    lastFocusedBeforeModal = null;
+  }
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab') return;
+  if ($('#modal-overlay').classList.contains('hidden')) return;
+  const box = $('.modal-box');
+  const focusables = Array.from(box.querySelectorAll('button, input, select, textarea, [tabindex]'))
+    .filter((el) => !el.disabled && el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
+/* ---------------- nova versão do app (service worker) ---------------- */
+function watchServiceWorkerUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.getRegistration().then((reg) => {
+    if (!reg) return;
+    const announce = (worker) => {
+      toast('✨ Nova versão do Caderno Verde disponível.', 'Atualizar', () => {
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!reloaded) { reloaded = true; location.reload(); }
+        });
+        worker.postMessage({ type: 'SKIP_WAITING' });
+        setTimeout(() => { if (!reloaded) location.reload(); }, 2500);
+      }, 15000);
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) announce(worker);
+      });
+    });
+  }).catch(() => {});
+}
+
+/* ---------------- lembrete que realmente avisa ----------------
+ * Sem servidor não há aviso com o app totalmente fechado: o aviso dispara
+ * com o app aberto ou recém-aberto (e a soneca adia o lembrete). Isso está
+ * escrito nas configurações, em linguagem simples. */
+const NOTIFIED_KEY = 'caderno-verde-notified-v1';
+function notifiedMap() {
+  try { return JSON.parse(localStorage.getItem(NOTIFIED_KEY) || '{}'); } catch (e) { return {}; }
+}
+function markNotified(noteId, reminderAt) {
+  const map = notifiedMap();
+  map[noteId] = reminderAt;
+  // Limpa registros velhos para não crescer sem fim.
+  Object.keys(map).forEach((k) => {
+    if (new Date(map[k]).getTime() < Date.now() - 7 * 24 * 3600 * 1000) delete map[k];
+  });
+  safeSetItem(NOTIFIED_KEY, JSON.stringify(map), 'os avisos de lembrete');
+}
+function notificationsEnabled() {
+  return !!(prefs.notifications && 'Notification' in window && Notification.permission === 'granted');
+}
+async function enableNotifications() {
+  if (!('Notification' in window)) {
+    toast('Este aparelho/navegador não mostra notificações.');
+    return false;
+  }
+  let permission = Notification.permission;
+  if (permission === 'default') {
+    try { permission = await Notification.requestPermission(); } catch (e) {}
+  }
+  if (permission !== 'granted') {
+    toast('Permissão de notificação negada. Você pode liberar nas configurações do navegador/aparelho.');
+    return false;
+  }
+  prefs.notifications = true;
+  savePrefs();
+  toast('🔔 Avisos de lembrete ativados neste aparelho.');
+  checkRemindersNow();
+  return true;
+}
+function snoozeReminder(noteId, minutes) {
+  const n = state.notes.find((x) => x.id === noteId);
+  if (!n) return;
+  const when = new Date(Date.now() + minutes * 60 * 1000);
+  saveNotePatch({ ...n, reminderAt: when.toISOString(), updatedAt: nowIso() });
+  markNotified(noteId, ''); // libera avisar de novo no novo horário
+  const map = notifiedMap(); delete map[noteId];
+  safeSetItem(NOTIFIED_KEY, JSON.stringify(map), 'os avisos de lembrete');
+  renderAll();
+  toast('⏰ Lembrete adiado para ' + fmtDateTime(when.toISOString()) + '.');
+}
+async function fireReminderNotification(n) {
+  const title = '🔔 Lembrete: ' + (n.title || 'Sem título');
+  const body = snippetOf(n) || 'Toque para abrir a nota.';
+  try {
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg && reg.showNotification) {
+      await reg.showNotification(title, {
+        body: body, icon: 'icon-192.png', badge: 'icon-192.png',
+        tag: 'cv-reminder-' + n.id, data: { noteId: n.id },
+        actions: [
+          { action: 'snooze10', title: 'Adiar 10 min' },
+          { action: 'snooze60', title: 'Adiar 1 h' }
+        ]
+      });
+      return;
+    }
+  } catch (e) { /* cai para a notificação simples abaixo */ }
+  try { new Notification(title, { body: body, icon: 'icon-192.png' }); } catch (e) {}
+}
+function checkRemindersNow() {
+  if (!state.user) return;
+  const now = Date.now();
+  const map = notifiedMap();
+  activeNotes().forEach((n) => {
+    if (!n.reminderAt) return;
+    const when = new Date(n.reminderAt).getTime();
+    if (when > now) return;
+    if (map[n.id] === n.reminderAt) return; // já avisou deste horário
+    markNotified(n.id, n.reminderAt);
+    if (notificationsEnabled()) fireReminderNotification(n);
+    toast('🔔 Lembrete: ' + (n.title || 'Sem título'), 'Adiar 10 min',
+      () => snoozeReminder(n.id, 10), 12000);
+  });
+  updateAppBadge();
+}
+function updateAppBadge() {
+  try {
+    if (!('setAppBadge' in navigator)) return;
+    const today = todayIsoLocal();
+    const count = activeNotes().filter((n) =>
+      (n.reminderAt && new Date(n.reminderAt) < new Date()) ||
+      (n.dueDate && n.dueDate <= today)).length;
+    if (count > 0) navigator.setAppBadge(count).catch(() => {});
+    else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+  } catch (e) {}
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    const data = e.data || {};
+    if (data.type === 'cv-snooze' && data.noteId) snoozeReminder(data.noteId, data.minutes || 10);
+    if (data.type === 'cv-open-note' && data.noteId &&
+        state.notes.some((n) => n.id === data.noteId && !n.trashedAt)) openNote(data.noteId);
+  });
+}
+
+/* ---------------- ditado por voz ---------------- */
+let dictation = null;
+function toggleDictation(btn) {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) {
+    toast('O ditado por voz não está disponível neste aparelho/navegador. No Chrome do Android ele funciona.');
+    return;
+  }
+  if (dictation) { dictation.stop(); return; }
+  const rec = new Recognition();
+  rec.lang = 'pt-BR';
+  rec.continuous = true;
+  rec.interimResults = false;
+  dictation = rec;
+  if (btn) { btn.classList.add('recording'); btn.textContent = '⏹️ Parar ditado'; }
+  toast('🎤 Ditando… fale e o texto entra na nota. Toque de novo para parar.');
+  rec.onresult = (event) => {
+    let text = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      if (event.results[i].isFinal) text += event.results[i][0].transcript;
+    }
+    if (text.trim()) {
+      const ed = $('#note-editor');
+      ed.focus();
+      document.execCommand('insertText', false, text.trim() + ' ');
+      scheduleSave();
+    }
+  };
+  rec.onerror = (event) => {
+    if (event.error === 'not-allowed') toast('Permissão do microfone negada. Libere o microfone para ditar.');
+  };
+  rec.onend = () => {
+    dictation = null;
+    if (btn) { btn.classList.remove('recording'); btn.textContent = '🎤 Ditar'; }
+  };
+  try { rec.start(); } catch (e) { dictation = null; }
+}
+
+/* ---------------- desenho à mão ---------------- */
+function openDrawingModal() {
+  const wrap = document.createElement('div');
+  wrap.className = 'draw-wrap';
+  wrap.innerHTML =
+    '<div class="draw-tools">' +
+    '<label>Cor <input id="draw-color" type="color" value="#123528"></label>' +
+    '<label>Grossura <input id="draw-size" type="range" min="1" max="24" value="4"></label>' +
+    '<button type="button" id="draw-eraser" class="btn-ghost btn-small">🧽 Borracha</button>' +
+    '<button type="button" id="draw-undo" class="btn-ghost btn-small">↩ Desfazer</button>' +
+    '<button type="button" id="draw-clear" class="btn-ghost btn-small">Limpar</button>' +
+    '</div>' +
+    '<canvas id="draw-canvas" class="draw-canvas" aria-label="Área de desenho"></canvas>' +
+    '<p class="muted">Desenhe com o dedo ou o mouse. Ao salvar, o desenho entra na nota como imagem.</p>';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button'; saveBtn.className = 'btn-primary'; saveBtn.textContent = 'Salvar desenho na nota';
+  wrap.appendChild(saveBtn);
+  openModal('✏️ Desenhar à mão', wrap, true);
+
+  const canvas = wrap.querySelector('#draw-canvas');
+  const ctx = canvas.getContext('2d');
+  const strokes = [];
+  let current = null;
+  let erasing = false;
+  const resize = () => {
+    const rect = canvas.getBoundingClientRect();
+    const snapshot = strokes.slice();
+    canvas.width = Math.max(300, Math.round(rect.width * 2));
+    canvas.height = Math.max(200, Math.round(rect.height * 2));
+    redraw(snapshot);
+  };
+  const redraw = (list) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    (list || strokes).forEach((s) => {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.size * 2;
+      ctx.beginPath();
+      s.points.forEach((p, i) => {
+        const x = p.x * canvas.width, y = p.y * canvas.height;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      if (s.points.length === 1) ctx.lineTo(s.points[0].x * canvas.width + 0.1, s.points[0].y * canvas.height);
+      ctx.stroke();
+    });
+  };
+  requestAnimationFrame(resize);
+  const pos = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    current = {
+      color: erasing ? '#ffffff' : wrap.querySelector('#draw-color').value,
+      size: parseInt(wrap.querySelector('#draw-size').value, 10) * (erasing ? 3 : 1),
+      points: [pos(e)]
+    };
+    strokes.push(current);
+    redraw();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!current) return;
+    current.points.push(pos(e));
+    redraw();
+  });
+  const endStroke = () => { current = null; };
+  canvas.addEventListener('pointerup', endStroke);
+  canvas.addEventListener('pointercancel', endStroke);
+  wrap.querySelector('#draw-eraser').addEventListener('click', (e) => {
+    erasing = !erasing;
+    e.currentTarget.classList.toggle('active', erasing);
+    e.currentTarget.textContent = erasing ? '✏️ Caneta' : '🧽 Borracha';
+  });
+  wrap.querySelector('#draw-undo').addEventListener('click', () => { strokes.pop(); redraw(); });
+  wrap.querySelector('#draw-clear').addEventListener('click', () => { strokes.length = 0; redraw(); });
+  saveBtn.addEventListener('click', async () => {
+    if (!strokes.length) { toast('Desenhe algo primeiro.'); return; }
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    closeModal();
+    const url = await uploadBlobToStorage(blob, 'desenho-' + Date.now() + '.png');
+    const ed = $('#note-editor');
+    ed.focus();
+    if (url) {
+      document.execCommand('insertHTML', false, '<p><img class="drawing" src="' + url + '" alt="Desenho"></p><p></p>');
+      scheduleSave();
+      toast('Desenho guardado na nuvem e inserido na nota.');
+    } else {
+      insertImageDataUrl(canvas.toDataURL('image/png'));
+    }
+  });
+}
+
+/* ---------------- tabela editável ---------------- */
+let tableToolsEl = null;
+function hideTableTools() {
+  if (tableToolsEl) { tableToolsEl.remove(); tableToolsEl = null; }
+}
+function showTableTools(table) {
+  hideTableTools();
+  if (!table || readMode) return;
+  const tools = document.createElement('div');
+  tools.className = 'table-tools no-save';
+  tools.contentEditable = 'false';
+  const actions = [
+    ['+ Linha', () => {
+      const cell = currentTableCell();
+      const row = cell ? cell.closest('tr') : table.rows[table.rows.length - 1];
+      const newRow = document.createElement('tr');
+      for (let i = 0; i < row.children.length; i++) {
+        const td = document.createElement('td'); td.innerHTML = '<br>'; newRow.appendChild(td);
+      }
+      row.after(newRow);
+    }],
+    ['+ Coluna', () => {
+      const cell = currentTableCell();
+      const idx = cell ? Array.from(cell.parentElement.children).indexOf(cell) : 0;
+      Array.from(table.rows).forEach((row) => {
+        const isHeader = row.children[0] && row.children[0].tagName === 'TH';
+        const c = document.createElement(isHeader ? 'th' : 'td');
+        c.innerHTML = isHeader ? 'Coluna' : '<br>';
+        row.insertBefore(c, row.children[idx + 1] || null);
+      });
+    }],
+    ['− Linha', () => {
+      const cell = currentTableCell();
+      if (cell && table.rows.length > 1) cell.closest('tr').remove();
+      else toast('A tabela precisa de pelo menos uma linha.');
+    }],
+    ['− Coluna', () => {
+      const cell = currentTableCell();
+      if (!cell) return;
+      const idx = Array.from(cell.parentElement.children).indexOf(cell);
+      if (table.rows[0] && table.rows[0].children.length <= 1) { toast('A tabela precisa de pelo menos uma coluna.'); return; }
+      Array.from(table.rows).forEach((row) => { if (row.children[idx]) row.children[idx].remove(); });
+    }],
+    ['🗑️ Tabela', () => {
+      if (confirm('Apagar esta tabela inteira?')) { table.remove(); hideTableTools(); }
+    }]
+  ];
+  actions.forEach(([label, fn]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = label;
+    b.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      fn();
+      scheduleSave();
+      if (document.body.contains(table)) showTableTools(table);
+    });
+    tools.appendChild(b);
+  });
+  document.body.appendChild(tools);
+  tableToolsEl = tools;
+  const rect = table.getBoundingClientRect();
+  tools.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 340)) + 'px';
+  tools.style.top = Math.max(8, rect.top - 48) + 'px';
+}
+function currentTableCell() {
+  const sel = window.getSelection();
+  if (!sel || !sel.anchorNode) return null;
+  const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  return el && el.closest ? el.closest('td, th') : null;
+}
+
+/* ---------------- arrastar arquivo para a janela ---------------- */
+function bindDragDropFiles() {
+  let dragDepth = 0;
+  const overlay = $('#drop-overlay');
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    dragDepth++;
+    if (overlay) overlay.classList.remove('hidden');
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth && overlay) overlay.classList.add('hidden');
+  });
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault();
+  });
+  window.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    if (overlay) overlay.classList.add('hidden');
+    if ($('#app').classList.contains('hidden')) return;
+    for (const file of Array.from(e.dataTransfer.files)) {
+      const name = file.name.toLowerCase();
+      if (file.type && file.type.indexOf('image/') === 0) {
+        if (!state.openNoteId) { const n = newNote({ title: 'Imagem' }); openNote(n.id); }
+        insertImageFile(file);
+      } else if (/\.(md|markdown|txt|html|htm|enex|xml|json|zip)$/.test(name)) {
+        await importFile(file);
+      } else if (state.openNoteId) {
+        await insertAttachmentFile(file);
+      } else {
+        toast('Abra uma nota primeiro para anexar “' + file.name + '”, ou solte um arquivo de notas para importar.');
+      }
+    }
+  });
+}
+
+/* ---------------- compartilhar a nota pelo menu do aparelho ---------------- */
+async function shareCurrentNote() {
+  const n = currentNote(); if (!n) return;
+  await saveOpenNote();
+  const html = cleanEditorHtml($('#note-editor'));
+  const text = (n.title ? n.title + '\n\n' : '') + plainTextOf(html);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: n.title || 'Nota do Caderno Verde', text: text });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // a pessoa cancelou
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Texto da nota copiado. Cole onde quiser compartilhar.');
+  } catch (e) {
+    toast('Este aparelho não tem o menu de compartilhar. Use “Mais exportações” para enviar por e-mail.');
+  }
+}
+
+/* ---------------- ler texto de foto (OCR) ---------------- */
+async function ocrImageFile(file) {
+  if (!file) return;
+  toast('🔤 Lendo o texto da imagem… pode demorar um pouco na primeira vez.');
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js');
+    const result = await window.Tesseract.recognize(file, 'por', {
+      logger: () => {}
+    });
+    const text = ((result && result.data && result.data.text) || '').trim();
+    if (!text) { toast('Não consegui ler texto nesta imagem. Tente uma foto mais nítida.'); return; }
+    const ed = $('#note-editor');
+    ed.focus();
+    const html = text.split(/\n{2,}/).map((p) => '<p>' + esc(p).replace(/\n/g, '<br>') + '</p>').join('');
+    document.execCommand('insertHTML', false, html + '<p></p>');
+    scheduleSave();
+    toast('Texto da imagem inserido na nota. Confira se está tudo certo.');
+  } catch (e) {
+    console.error(e);
+    toast('A leitura de foto precisa de internet na primeira vez para baixar o leitor. Tente de novo conectado.');
+  }
+}
+
+/* ---------------- tela sempre acesa + vibrar ---------------- */
+let wakeLock = null;
+async function setWakeLock(on) {
+  try {
+    if (on && 'wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch (e) { /* sem suporte: segue sem travar a tela */ }
+}
+const _setFocusMode = setFocusMode;
+setFocusMode = function (on) {
+  _setFocusMode(on);
+  setWakeLock(!!on);
+};
+const _openSlides = openSlides;
+openSlides = function () {
+  _openSlides();
+  setWakeLock(true);
+};
+const _closeSlides = closeSlides;
+closeSlides = function () {
+  _closeSlides();
+  if (!focusMode) setWakeLock(false);
+};
+const _pomodoroBeep = pomodoroBeep;
+pomodoroBeep = function () {
+  _pomodoroBeep();
+  try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+};
+
+/* ---------------- todas as tarefas juntas ----------------
+ * Junta as tarefas de todas as notas numa vista só. Data por tarefa:
+ * escreva @20/12 ou @2026-12-20 no texto da tarefa. Subtarefas são as
+ * listas dentro de listas (recuo). Marcar aqui reflete na nota. */
+let showDoneTasks = false;
+function parseTaskDate(text) {
+  const iso = String(text).match(/@(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return iso[1] + '-' + iso[2] + '-' + iso[3];
+  const br = String(text).match(/@(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+  if (br) {
+    const year = br[3] ? (br[3].length === 2 ? '20' + br[3] : br[3]) : String(new Date().getFullYear());
+    return year + '-' + br[2].padStart(2, '0') + '-' + br[1].padStart(2, '0');
+  }
+  return null;
+}
+function collectAllTasks() {
+  const tasks = [];
+  activeNotes().forEach((n) => {
+    if (n.isLocked || !n.hasChecklist) return;
+    const div = document.createElement('div');
+    div.innerHTML = n.contentHtml || '';
+    const boxes = Array.from(div.querySelectorAll('input[type="checkbox"]'));
+    boxes.forEach((cb, index) => {
+      const li = cb.closest('li');
+      if (!li) return;
+      // Texto da tarefa sem o texto das subtarefas.
+      const clone = li.cloneNode(true);
+      clone.querySelectorAll('ul, ol').forEach((sub) => sub.remove());
+      const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) return;
+      let depth = 0;
+      let parent = li.parentElement;
+      while (parent && parent !== div) {
+        if (parent.tagName === 'LI') depth++;
+        parent = parent.parentElement;
+      }
+      tasks.push({
+        noteId: n.id, noteTitle: n.title || 'Sem título', index: index,
+        text: text, done: cb.hasAttribute('checked') || li.classList.contains('done'),
+        depth: depth, due: parseTaskDate(text) || n.dueDate || null,
+        priority: n.priority
+      });
+    });
+  });
+  const today = todayIsoLocal();
+  tasks.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.due && b.due) return a.due < b.due ? -1 : a.due > b.due ? 1 : 0;
+    if (a.due) return -1;
+    if (b.due) return 1;
+    return (PRIO_ORDER[a.priority] ?? 9) - (PRIO_ORDER[b.priority] ?? 9);
+  });
+  return tasks;
+}
+function countOpenTasks() {
+  return collectAllTasks().filter((t) => !t.done).length;
+}
+function toggleTaskInNote(task) {
+  const n = state.notes.find((x) => x.id === task.noteId);
+  if (!n || n.isLocked) return;
+  const div = document.createElement('div');
+  div.innerHTML = n.contentHtml || '';
+  const boxes = Array.from(div.querySelectorAll('input[type="checkbox"]'));
+  const cb = boxes[task.index];
+  if (!cb) return;
+  const li = cb.closest('li');
+  const nowDone = !(cb.hasAttribute('checked') || (li && li.classList.contains('done')));
+  if (nowDone) cb.setAttribute('checked', 'checked'); else cb.removeAttribute('checked');
+  if (li) li.classList.toggle('done', nowDone);
+  const html = div.innerHTML;
+  saveNotePatch({ ...n, contentHtml: html, contentText: plainTextOf(html), updatedAt: nowIso() });
+  if (state.openNoteId === n.id) {
+    editorState.dirty = false;
+    editorState.baseUpdatedAt = nowIso();
+    renderEditor();
+  }
+  renderList();
+  renderSidebar();
+}
+function renderAllTasks() {
+  $('#list-title').textContent = 'Todas as tarefas';
+  const tasks = collectAllTasks();
+  const open = tasks.filter((t) => !t.done);
+  const visible = showDoneTasks ? tasks : open;
+  const listCount = $('#list-count');
+  if (listCount) listCount.textContent = open.length + ' aberta(s) de ' + tasks.length;
+  renderChips();
+  const progress = $('#list-progress');
+  if (progress) { progress.classList.add('hidden'); progress.innerHTML = ''; }
+  $('#batch-bar').classList.add('hidden');
+  $('#btn-empty-trash').classList.add('hidden');
+  const trashActions = $('#trash-actions');
+  if (trashActions) trashActions.classList.add('hidden');
+  const ul = $('#note-list');
+  ul.innerHTML = '';
+  ul.classList.remove('grid-mode', 'compact-mode');
+  const tools = document.createElement('li');
+  tools.className = 'list-section';
+  tools.innerHTML = '';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'btn-ghost btn-small';
+  toggle.textContent = showDoneTasks ? 'Esconder concluídas' : 'Mostrar concluídas';
+  toggle.addEventListener('click', () => { showDoneTasks = !showDoneTasks; renderList(); });
+  tools.appendChild(toggle);
+  const hint = document.createElement('span');
+  hint.className = 'muted';
+  hint.style.marginLeft = '8px';
+  hint.style.textTransform = 'none';
+  hint.textContent = 'Dica: escreva @20/12 na tarefa para dar data a ela.';
+  tools.appendChild(hint);
+  ul.appendChild(tools);
+  $('#list-empty').classList.toggle('hidden', visible.length > 0);
+  if (!visible.length) {
+    $('#list-empty').textContent = tasks.length
+      ? 'Nenhuma tarefa aberta. 🎉'
+      : 'Nenhuma tarefa ainda. Crie uma lista de tarefas numa nota (botão ☑ Tarefas).';
+  }
+  const today = todayIsoLocal();
+  visible.forEach((task) => {
+    const li = document.createElement('li');
+    li.className = 'task-item' + (task.done ? ' done' : '');
+    li.style.marginLeft = (task.depth * 22) + 'px';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = task.done;
+    cb.setAttribute('aria-label', 'Marcar tarefa como feita');
+    cb.addEventListener('click', (e) => { e.stopPropagation(); toggleTaskInNote(task); });
+    const main = document.createElement('div');
+    main.className = 'note-item-main';
+    const dueBadgeHtml = task.due
+      ? '<span class="task-due' + (task.due < today && !task.done ? ' overdue' : '') + '">' +
+        (task.due < today && !task.done ? '⏰ vencida ' : task.due === today ? '⏰ hoje ' : '⏰ ') +
+        esc(fmtDate(task.due + 'T12:00:00')) + '</span>'
+      : '';
+    main.innerHTML = '<span class="task-text">' + highlightTerms(task.text) + dueBadgeHtml + '</span>' +
+      '<span class="task-note">em ' + esc(task.noteTitle) + '</span>';
+    li.appendChild(cb);
+    li.appendChild(main);
+    li.tabIndex = 0;
+    li.setAttribute('role', 'button');
+    li.setAttribute('aria-label', 'Abrir nota ' + task.noteTitle);
+    li.addEventListener('click', () => openNote(task.noteId));
+    li.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === li) {
+        e.preventDefault(); openNote(task.noteId);
+      }
+    });
+    ul.appendChild(li);
+  });
+}
+
+/* ---------------- buscas salvas ---------------- */
+function renderSavedSearches() {
+  const section = $('#saved-searches-section');
+  const wrap = $('#saved-searches');
+  if (!section || !wrap) return;
+  const saved = prefs.savedSearches || [];
+  section.classList.toggle('hidden', !saved.length);
+  wrap.innerHTML = '';
+  saved.forEach((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'saved-search';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '⭐ ' + s.name;
+    btn.title = s.query;
+    btn.addEventListener('click', () => {
+      state.query = s.query;
+      const input = $('#search-input');
+      if (input) input.value = s.query;
+      const saveBtn = $('#btn-save-search');
+      if (saveBtn) saveBtn.classList.remove('hidden');
+      if (state.view === 'home') state.view = 'inbox';
+      renderAll();
+      document.body.dataset.mobilePanel = 'list';
+    });
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'del'; del.textContent = '✕';
+    del.title = 'Excluir busca salva';
+    del.setAttribute('aria-label', 'Excluir busca salva ' + s.name);
+    del.addEventListener('click', () => {
+      prefs.savedSearches.splice(i, 1);
+      savePrefs(); renderSavedSearches();
+      toast('Busca salva excluída.');
+    });
+    row.appendChild(btn); row.appendChild(del);
+    wrap.appendChild(row);
+  });
+}
+function saveCurrentSearch() {
+  const query = ($('#search-input').value || '').trim();
+  if (!query) { toast('Digite uma busca primeiro.'); return; }
+  const name = prompt('Nome desta busca salva:', query);
+  if (!name || !name.trim()) return;
+  prefs.savedSearches = prefs.savedSearches || [];
+  prefs.savedSearches.push({ name: name.trim().slice(0, 40), query: query });
+  savePrefs();
+  renderSavedSearches();
+  toast('Busca salva na barra lateral. ⭐');
+}
+
+/* ---------------- gerenciar etiquetas + mesclar ---------------- */
+openTagsModal = function () {
+  const wrap = document.createElement('div');
+  const tags = allTags().filter((t) => !t.startsWith('kanban/'));
+  if (!tags.length) {
+    wrap.innerHTML = '<p class="muted">Nenhuma etiqueta ainda. Adicione tags nas notas para gerenciá-las aqui.</p>';
+  }
+  const applyToNotes = (fn) => {
+    state.notes.forEach((n) => {
+      const next = fn([...(n.tags || [])]);
+      if (next && JSON.stringify(next) !== JSON.stringify(n.tags || [])) {
+        saveNotePatch({ ...n, tags: next, updatedAt: nowIso() });
+      }
+    });
+  };
+  tags.forEach((t) => {
+    const row = document.createElement('div'); row.className = 'modal-row';
+    row.style.flexWrap = 'wrap';
+    const input = document.createElement('input'); input.type = 'text'; input.value = t;
+    input.style.width = '38%';
+    const count = document.createElement('span'); count.className = 'muted';
+    count.textContent = tagCount(t) + ' nota(s)';
+    const renameBtn = document.createElement('button'); renameBtn.type = 'button';
+    renameBtn.className = 'btn-ghost btn-small'; renameBtn.textContent = 'Renomear';
+    renameBtn.addEventListener('click', () => {
+      const next = input.value.trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-');
+      if (!next || next === t) return;
+      applyToNotes((list) => list.map((x) => (x === t ? next : x)));
+      closeModal(); renderAll(); toast('Etiqueta renomeada em todas as notas.');
+    });
+    const mergeSel = document.createElement('select');
+    mergeSel.style.width = 'auto';
+    mergeSel.setAttribute('aria-label', 'Juntar etiqueta ' + t + ' com outra');
+    mergeSel.innerHTML = '<option value="">Juntar com…</option>' + tags
+      .filter((x) => x !== t)
+      .map((x) => '<option value="' + esc(x) + '">#' + esc(x) + '</option>').join('');
+    mergeSel.addEventListener('change', () => {
+      const target = mergeSel.value;
+      if (!target) return;
+      if (!confirm('Juntar a etiqueta #' + t + ' dentro de #' + target + '? As notas passam a ter só #' + target + '.')) {
+        mergeSel.value = '';
+        return;
+      }
+      applyToNotes((list) => list.includes(t)
+        ? Array.from(new Set(list.map((x) => (x === t ? target : x))))
+        : null);
+      closeModal(); renderAll();
+      toast('Etiquetas juntadas: #' + t + ' virou #' + target + '.');
+    });
+    const delBtn = document.createElement('button'); delBtn.type = 'button';
+    delBtn.className = 'btn-danger btn-small'; delBtn.textContent = 'Excluir';
+    delBtn.addEventListener('click', () => {
+      if (!confirm('Remover a etiqueta #' + t + ' de todas as notas?')) return;
+      applyToNotes((list) => list.filter((x) => x !== t));
+      closeModal(); renderAll(); toast('Etiqueta removida de todas as notas.');
+    });
+    row.appendChild(input); row.appendChild(count);
+    row.appendChild(renameBtn); row.appendChild(mergeSel); row.appendChild(delBtn);
+    wrap.appendChild(row);
+  });
+  openModal('Gerenciar etiquetas (' + tags.length + ')', wrap, true);
+};
+
+/* ---------------- sequência de dias escrevendo + meta diária ---------------- */
+const WRITING_KEY = 'caderno-verde-writing-v1';
+function writingLog() {
+  try { return JSON.parse(localStorage.getItem(WRITING_KEY) || '{}'); } catch (e) { return {}; }
+}
+function recordWritingDay() {
+  const log = writingLog();
+  const today = todayIsoLocal();
+  const totalWords = activeNotes().reduce((sum, n) => sum + countWords(n.contentText || ''), 0);
+  if (!log[today]) {
+    // Primeiro registro do dia: guarda o total de ontem para medir o avanço.
+    const days = Object.keys(log).sort();
+    const lastDay = days[days.length - 1];
+    log[today] = { start: lastDay ? (log[lastDay].end || log[lastDay].start || 0) : totalWords, end: totalWords };
+  } else {
+    log[today].end = totalWords;
+  }
+  // Mantém só os últimos 120 dias.
+  Object.keys(log).sort().slice(0, -120).forEach((d) => delete log[d]);
+  safeSetItem(WRITING_KEY, JSON.stringify(log), 'a sequência de escrita');
+}
+function writingStats() {
+  const log = writingLog();
+  const today = todayIsoLocal();
+  const goal = prefs.dailyWordGoal || 200;
+  const todayWords = log[today] ? Math.max(0, (log[today].end || 0) - (log[today].start || 0)) : 0;
+  let streak = 0;
+  const cursor = new Date();
+  // Hoje ainda sem escrever não quebra a sequência de ontem.
+  if (!log[today]) cursor.setDate(cursor.getDate() - 1);
+  for (;;) {
+    const iso = cursor.getFullYear() + '-' + String(cursor.getMonth() + 1).padStart(2, '0') +
+      '-' + String(cursor.getDate()).padStart(2, '0');
+    if (log[iso]) { streak++; cursor.setDate(cursor.getDate() - 1); }
+    else break;
+  }
+  return { streak: streak, todayWords: todayWords, goal: goal };
+}
+
+/* ---------------- flashcards / revisão ----------------
+ * Cartões nascem dos títulos (H2/H3 viram a pergunta, o texto seguinte é a
+ * resposta) e das tarefas. Repetição espaçada simples, guardada neste
+ * aparelho: errou volta amanhã; acertou espaça 1, 3, 7, 15, 30 dias. */
+const FLASH_KEY = 'caderno-verde-flashcards-v1';
+function flashSchedule() {
+  try { return JSON.parse(localStorage.getItem(FLASH_KEY) || '{}'); } catch (e) { return {}; }
+}
+function buildFlashcards() {
+  const cards = [];
+  activeNotes().forEach((n) => {
+    if (n.isLocked) return;
+    const div = document.createElement('div');
+    div.innerHTML = n.contentHtml || '';
+    let front = null;
+    let back = [];
+    const flush = () => {
+      if (front && back.join('').trim()) {
+        cards.push({
+          id: n.id + '|' + norm(front).slice(0, 60),
+          noteId: n.id, noteTitle: n.title || 'Sem título',
+          front: front, backHtml: back.join('')
+        });
+      }
+      front = null; back = [];
+    };
+    Array.from(div.childNodes).forEach((node) => {
+      if (node.nodeType === 1 && (node.tagName === 'H2' || node.tagName === 'H3')) {
+        flush();
+        front = node.textContent.trim();
+      } else if (front) {
+        back.push(node.nodeType === 1 ? node.outerHTML : esc(node.textContent));
+      }
+    });
+    flush();
+    // Tarefas viram cartões de lembrança: "O que falta em <nota>?"
+    const pending = [];
+    div.querySelectorAll('ul.checklist > li').forEach((li) => {
+      const cb = li.querySelector('input[type="checkbox"]');
+      if (cb && !cb.hasAttribute('checked') && !li.classList.contains('done')) {
+        const text = (li.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text) pending.push(text);
+      }
+    });
+    if (pending.length >= 2) {
+      cards.push({
+        id: n.id + '|tarefas',
+        noteId: n.id, noteTitle: n.title || 'Sem título',
+        front: 'Quais tarefas estão abertas em “' + (n.title || 'Sem título') + '”?',
+        backHtml: '<ul>' + pending.map((t) => '<li>' + esc(t) + '</li>').join('') + '</ul>'
+      });
+    }
+  });
+  return cards;
+}
+function openFlashcards() {
+  const all = buildFlashcards();
+  const wrap = document.createElement('div');
+  wrap.className = 'flash-wrap';
+  if (!all.length) {
+    wrap.innerHTML = '<p class="muted">Ainda não há cartões. Eles nascem dos títulos H2/H3 das suas notas ' +
+      '(o título vira a pergunta e o texto seguinte, a resposta) e das listas de tarefas.</p>';
+    openModal('🃏 Revisão (flashcards)', wrap);
+    return;
+  }
+  const schedule = flashSchedule();
+  const today = todayIsoLocal();
+  const due = all.filter((c) => !schedule[c.id] || schedule[c.id].due <= today);
+  const queue = (due.length ? due : all).slice();
+  // Embaralha um pouco para não decorar a ordem.
+  queue.sort(() => Math.random() - 0.5);
+  let index = 0;
+  let revealed = false;
+  const progress = document.createElement('div');
+  progress.className = 'flash-progress';
+  const card = document.createElement('div');
+  card.className = 'flash-card';
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', 'Cartão de revisão. Toque para virar.');
+  const actions = document.createElement('div');
+  actions.className = 'flash-actions';
+  const draw = () => {
+    const current = queue[index];
+    if (!current) {
+      progress.textContent = '';
+      card.innerHTML = '<div class="flash-front">🎉 Revisão de hoje concluída!</div>' +
+        '<div class="flash-hint">Volte amanhã para os próximos cartões.</div>';
+      actions.innerHTML = '';
+      const close = document.createElement('button');
+      close.type = 'button'; close.className = 'btn-primary'; close.textContent = 'Fechar';
+      close.addEventListener('click', closeModal);
+      actions.appendChild(close);
+      return;
+    }
+    progress.textContent = 'Cartão ' + (index + 1) + ' de ' + queue.length +
+      (due.length ? ' · ' + due.length + ' para revisar hoje' : ' · revisão livre') +
+      ' · de “' + current.noteTitle + '”';
+    card.innerHTML = '<div class="flash-front">' + esc(current.front) + '</div>' +
+      (revealed
+        ? '<div class="flash-back">' + sanitizeHtml(current.backHtml) + '</div>'
+        : '<div class="flash-hint">Toque no cartão para ver a resposta</div>');
+    actions.innerHTML = '';
+    if (revealed) {
+      [['😖 Não lembrei', 0], ['🙂 Lembrei', 1], ['😎 Fácil', 2]].forEach(([label, grade]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = grade === 0 ? 'btn-danger' : grade === 1 ? 'btn-primary' : 'btn-ghost';
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          const intervals = [1, 3, 7, 15, 30, 60];
+          const prev = schedule[current.id] || { step: 0 };
+          const step = grade === 0 ? 0 : Math.min(intervals.length - 1, (prev.step || 0) + grade);
+          const dueDate = new Date();
+          dueDate.setDate(dueDate.getDate() + intervals[step]);
+          schedule[current.id] = {
+            step: step,
+            due: dueDate.getFullYear() + '-' + String(dueDate.getMonth() + 1).padStart(2, '0') +
+              '-' + String(dueDate.getDate()).padStart(2, '0')
+          };
+          safeSetItem(FLASH_KEY, JSON.stringify(schedule), 'a revisão');
+          index++; revealed = false; draw();
+        });
+        actions.appendChild(b);
+      });
+    }
+  };
+  card.addEventListener('click', () => { if (!revealed) { revealed = true; draw(); } });
+  wrap.appendChild(progress);
+  wrap.appendChild(card);
+  wrap.appendChild(actions);
+  draw();
+  openModal('🃏 Revisão (flashcards)', wrap, true);
+}
+
+/* ---------------- diário pelo calendário ---------------- */
+function openDailyNoteFor(date) {
+  const title = dailyTitle(date);
+  const existing = activeNotes().find((n) => (n.tags || []).includes('diario') && n.title === title);
+  if (existing) { openNote(existing.id); return; }
+  const isToday = date.toDateString() === new Date().toDateString();
+  if (isToday) { openDailyNote(); return; }
+  const note = newNote({
+    title: title, tags: ['diario'],
+    contentHtml: '<h2>' + esc(date.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })) + '</h2><p></p>',
+    contentText: ''
+  });
+  openNote(note.id);
+  toast('Nota do diário criada para esse dia.');
+}
+
+/* ---------------- versões: nuvem + comparação ---------------- */
+openVersionsModal = async function () {
+  const n = currentNote(); if (!n) return;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<p class="muted">Carregando versões…</p>';
+  openModal('Versões de “' + (n.title || 'Sem título') + '”', wrap, true);
+  const local = (loadVersions()[n.id] || []).map((v) => ({ ...v, source: 'neste aparelho' }));
+  const cloud = (await fetchCloudVersions(n.id)).map((v) => ({ ...v, source: 'na nuvem' }));
+  const seen = new Set();
+  const versions = local.concat(cloud)
+    .filter((v) => {
+      const key = v.savedAt + '|' + (v.contentHtml || '').length;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt))
+    .slice(0, 12);
+  wrap.innerHTML = '';
+  if (!versions.length) {
+    wrap.innerHTML = '<p class="muted">Ainda não há versões salvas desta nota. As versões são guardadas ' +
+      'automaticamente quando você edita (no máximo 1 a cada 5 minutos), neste aparelho e na nuvem.</p>';
+    return;
+  }
+  const compareBox = document.createElement('div');
+  versions.forEach((v) => {
+    const item = document.createElement('div'); item.className = 'version-item';
+    item.innerHTML = '<strong>' + esc(fmtDateTime(v.savedAt)) + '</strong> <span class="muted">(' + esc(v.source) + ')</span>' +
+      '<p>' + esc((v.title || 'Sem título') + ' — ' + plainTextOf(v.contentHtml).slice(0, 120)) + '</p>';
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button'; restoreBtn.className = 'btn-primary btn-small';
+    restoreBtn.textContent = 'Restaurar esta versão';
+    restoreBtn.addEventListener('click', () => {
+      recordVersion(currentNote());
+      const patch = { ...n, title: v.title, contentHtml: v.contentHtml, contentText: v.contentText, updatedAt: nowIso() };
+      delete decryptedCache[n.id];
+      editorState.dirty = false;
+      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      closeModal(); renderAll(); toast('Versão restaurada.');
+    });
+    const compareBtn = document.createElement('button');
+    compareBtn.type = 'button'; compareBtn.className = 'btn-ghost btn-small';
+    compareBtn.textContent = 'Comparar com a atual';
+    compareBtn.addEventListener('click', () => {
+      const currentLines = new Set(plainTextOf(cleanEditorHtml($('#note-editor'))).split('\n').map((l) => l.trim()).filter(Boolean));
+      const versionLines = plainTextOf(v.contentHtml).split('\n').map((l) => l.trim()).filter(Boolean);
+      compareBox.innerHTML = '<h3>Comparação — versão de ' + esc(fmtDateTime(v.savedAt)) + '</h3>' +
+        '<p class="muted">Linhas riscadas só existem na versão antiga; as outras continuam na nota atual.</p>' +
+        '<div class="compare-body">' + versionLines.map((line) =>
+          currentLines.has(line)
+            ? '<p>' + esc(line) + '</p>'
+            : '<p style="text-decoration: line-through; color: var(--danger)">' + esc(line) + '</p>'
+        ).join('') + '</div>';
+      compareBox.scrollIntoView({ behavior: 'smooth' });
+    });
+    item.appendChild(restoreBtn);
+    item.appendChild(compareBtn);
+    wrap.appendChild(item);
+  });
+  wrap.appendChild(compareBox);
+};
+
+/* ---------------- MD5 (para casar imagens do Evernote) ----------------
+ * O Evernote liga cada imagem da nota ao arquivo dela pelo MD5 do binário.
+ * Implementação compacta do algoritmo padrão (RFC 1321). */
+function md5Bytes(input) {
+  const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+  const K = [];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+  const bytes = Array.from(input);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 0; i < 8; i++) bytes.push(Math.floor(bitLen / Math.pow(2, 8 * i)) % 256);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const leftRotate = (x, c) => (x << c) | (x >>> (32 - c));
+  for (let chunk = 0; chunk < bytes.length; chunk += 64) {
+    const M = [];
+    for (let i = 0; i < 16; i++) {
+      M[i] = bytes[chunk + i * 4] | (bytes[chunk + i * 4 + 1] << 8) |
+        (bytes[chunk + i * 4 + 2] << 16) | (bytes[chunk + i * 4 + 3] << 24);
+    }
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + leftRotate(F, S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  return [a0, b0, c0, d0].map((word) => {
+    let hex = '';
+    for (let i = 0; i < 4; i++) hex += ((word >>> (8 * i)) & 0xff).toString(16).padStart(2, '0');
+    return hex;
+  }).join('');
+}
+function base64ToBytes(b64) {
+  const binary = atob(String(b64 || '').replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/* ---------------- importar sem duplicar + imagens do Evernote ---------------- */
+function noteFingerprint(n) {
+  const text = norm(n.title || '') + '|' + norm((n.contentText || plainTextOf(n.contentHtml || '')).slice(0, 4000));
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+  return text.length + ':' + hash;
+}
+function existingFingerprints() {
+  const set = new Set();
+  state.notes.forEach((n) => { if (!n.trashedAt && !n.isLocked) set.add(noteFingerprint(n)); });
+  return set;
+}
+parseEnex = function (xmlText, fileName) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'text/xml');
+  const noteNodes = Array.from(doc.querySelectorAll('en-export > note, note'));
+  const now = nowIso();
+  const nbName = (fileName || '').replace(/\.enex$/i, '').trim() || 'Importado Evernote';
+  const notebook = {
+    id: 'nb-enex-' + uid().slice(0, 8), name: nbName.slice(0, 100), color: '#16a34a',
+    icon: '🐘', isPinned: false, parentId: null, createdAt: now, updatedAt: now
+  };
+  const parseTs = (raw) => {
+    const m = String(raw || '').trim().match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/);
+    return m ? m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + '.000Z' : now;
+  };
+  const total = noteNodes.length;
+  const notes = noteNodes.slice(0, 200).map((node) => {
+    const title = (node.querySelector('title') ? node.querySelector('title').textContent : 'Nota Evernote').trim().slice(0, 300);
+    let contentRaw = node.querySelector('content') ? node.querySelector('content').textContent : '<p></p>';
+    const bodyMatch = String(contentRaw).match(/<en-note[^>]*>([\s\S]*?)<\/en-note>/i);
+    if (bodyMatch) contentRaw = bodyMatch[1];
+    // Recursos (imagens e anexos) ligados pelo MD5 do arquivo.
+    const resources = {};
+    Array.from(node.querySelectorAll('resource')).forEach((res) => {
+      const dataEl = res.querySelector('data');
+      const mimeEl = res.querySelector('mime');
+      const nameEl = res.querySelector('resource-attributes > file-name');
+      if (!dataEl) return;
+      const b64 = (dataEl.textContent || '').replace(/\s+/g, '');
+      if (!b64) return;
+      let hash = '';
+      try { hash = md5Bytes(base64ToBytes(b64)); } catch (e) { return; }
+      resources[hash] = {
+        mime: mimeEl ? mimeEl.textContent.trim() : 'application/octet-stream',
+        b64: b64,
+        name: nameEl ? nameEl.textContent.trim() : 'anexo'
+      };
+    });
+    contentRaw = contentRaw.replace(/<en-todo\b([^>]*)?\/?>/gi, (_f, attrs) => {
+      const checked = /checked\s*=\s*["']?true["']?/i.test(attrs || '');
+      return '<input type="checkbox"' + (checked ? ' checked="checked"' : '') + ' /> ';
+    }).replace(/<en-media\b([^>]*?)\/?>/gi, (_full, attrs) => {
+      const hashMatch = String(attrs || '').match(/hash\s*=\s*["']([0-9a-fA-F]+)["']/);
+      const res = hashMatch ? resources[hashMatch[1].toLowerCase()] : null;
+      if (!res) return '';
+      if (res.mime.indexOf('image/') === 0) {
+        return '<img src="data:' + res.mime + ';base64,' + res.b64 + '" alt="' + esc(res.name) + '">';
+      }
+      return '<p class="attachment"><span>📎</span><a href="data:' + res.mime + ';base64,' + res.b64 +
+        '" download="' + esc(res.name) + '">' + esc(res.name) + '</a></p>';
+    }).replace(/<\/?en-media[^>]*>/gi, '');
+    const tags = Array.from(node.querySelectorAll('tag'))
+      .map((t) => (t.textContent || '').trim().slice(0, 40)).filter(Boolean);
+    const cleanContent = sanitizeHtml(contentRaw || '<p></p>');
+    return normalizeNote({
+      id: uid(), notebookId: notebook.id, title: title,
+      contentHtml: cleanContent, contentText: plainTextOf(cleanContent),
+      tags: tags, isFavorite: false, isPinned: false, isArchived: false, isLocked: false,
+      priority: null, dueDate: null, recurrence: null, wordGoal: null,
+      reminderAt: null, trashedAt: null,
+      hasChecklist: contentRaw.includes('type="checkbox"'),
+      createdAt: parseTs(node.querySelector('created') ? node.querySelector('created').textContent : null),
+      updatedAt: parseTs(node.querySelector('updated') ? node.querySelector('updated').textContent : null)
+    });
+  });
+  return { notebooks: [notebook], notes: notes, totalInFile: total };
+};
+importFile = async function (file) {
+  const name = file.name.toLowerCase();
+  if (await importFileExtras(file)) return;
+  try {
+    if (name.endsWith('.enex') || name.endsWith('.xml')) {
+      const data = parseEnex(await file.text(), file.name);
+      const fingerprints = existingFingerprints();
+      let added = 0, duplicated = 0;
+      const fresh = data.notes.filter((n) => {
+        if (fingerprints.has(noteFingerprint(n))) { duplicated++; return false; }
+        return true;
+      });
+      if (fresh.length) {
+        data.notebooks.forEach((nb) => { upsertNotebook(nb); if (state.mode === 'cloud') saveDoc('notebooks', nb); });
+        fresh.forEach((n) => { upsertNote(n); if (state.mode === 'cloud') saveDoc('notes', n); added++; });
+      }
+      renderAll();
+      let message = added + ' nota(s) importada(s) do Evernote';
+      if (duplicated) message += ', ' + duplicated + ' já existia(m) e não foi(ram) duplicada(s)';
+      if (data.totalInFile > 200) {
+        message += '. ⚠️ O arquivo tinha ' + data.totalInFile + ' notas e o limite por importação é 200 — ' +
+          'exporte o restante em outro arquivo para importar o resto';
+      }
+      toast(message + '.');
+      return;
+    }
+    if (name.endsWith('.zip')) {
+      await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+      const zip = await window.JSZip.loadAsync(file);
+      const entry = zip.file('backup.json');
+      if (!entry) { await importZipNotes(zip); return; }
+      importBackupJson(JSON.parse(await entry.async('string')));
+      return;
+    }
+    if (name.endsWith('.json')) {
+      importBackupJson(JSON.parse(await file.text()));
+      return;
+    }
+    toast('Formato não reconhecido. Use .enex (Evernote), .md, .txt, .html, .json ou .zip (backup).');
+  } catch (e) {
+    console.error(e);
+    toast('Não foi possível importar este arquivo. Verifique se ele é um .enex, .json ou .zip válido.');
+  }
+};
+importFileExtras = async function (file) {
+  const name = file.name.toLowerCase();
+  if (!/\.(md|markdown|txt|html|htm)$/.test(name)) return false;
+  const text = await file.text();
+  const baseTitle = file.name.replace(/\.[^.]+$/, '');
+  let title = baseTitle, html;
+  if (/\.html?$/.test(name)) {
+    const doc = new DOMParser().parseFromString(text, 'text/html');
+    title = (doc.title || baseTitle).trim() || baseTitle;
+    html = sanitizeHtml(doc.body ? doc.body.innerHTML : text);
+  } else if (/\.txt$/.test(name)) {
+    html = text.split(/\n{2,}/).map((p) => '<p>' + esc(p).replace(/\n/g, '<br>') + '</p>').join('');
+  } else {
+    const h1 = text.match(/^#\s+(.+)$/m);
+    if (h1) title = h1[1].trim();
+    html = markdownToHtml(text);
+  }
+  const candidate = { title: title.slice(0, 140), contentHtml: html, contentText: plainTextOf(html) };
+  if (existingFingerprints().has(noteFingerprint(candidate))) {
+    toast('Esta nota já existe no seu caderno — nada foi duplicado.');
+    return true;
+  }
+  const note = newNote(candidate);
+  renderAll();
+  toast('Nota importada: “' + note.title + '”.');
+  return true;
+};
+importZipNotes = async function (zip) {
+  const entries = Object.values(zip.files).filter((f) => !f.dir && /\.(md|markdown|txt|html|htm)$/i.test(f.name));
+  if (!entries.length) {
+    toast('Este ZIP não tem notas (.md, .txt ou .html) nem é backup do Caderno Verde.');
+    return;
+  }
+  const notebookByFolder = {};
+  const created = [];
+  const fingerprints = existingFingerprints();
+  let duplicated = 0;
+  for (const entry of entries.slice(0, 300)) {
+    const parts = entry.name.split('/');
+    const fileName = parts[parts.length - 1];
+    const folder = parts.length > 1 ? parts[parts.length - 2] : '';
+    const text = await entry.async('string');
+    const baseTitle = fileName.replace(/\.[^.]+$/, '').replace(/ [0-9a-f]{32}$/i, '');
+    let title = baseTitle, html;
+    if (/\.html?$/i.test(fileName)) {
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      title = ((doc.title || baseTitle).trim() || baseTitle);
+      html = sanitizeHtml(doc.body ? doc.body.innerHTML : text);
+    } else if (/\.txt$/i.test(fileName)) {
+      html = text.split(/\n{2,}/).map((p) => '<p>' + esc(p).replace(/\n/g, '<br>') + '</p>').join('');
+    } else {
+      const h1 = text.match(/^#\s+(.+)$/m);
+      if (h1) title = h1[1].trim();
+      html = markdownToHtml(text);
+    }
+    const candidate = { title: title.slice(0, 140), contentHtml: html, contentText: plainTextOf(html) };
+    if (fingerprints.has(noteFingerprint(candidate))) { duplicated++; continue; }
+    let notebookId = null;
+    if (folder) {
+      if (!notebookByFolder[folder]) {
+        const existing = state.notebooks.find((nb) => norm(nb.name) === norm(folder));
+        notebookByFolder[folder] = existing ? existing.id : newNotebook(folder.slice(0, 60)).id;
+      }
+      notebookId = notebookByFolder[folder];
+    }
+    created.push(newNote({ ...candidate, notebookId: notebookId }));
+  }
+  const byTitle = {};
+  state.notes.forEach((n) => { if (!n.trashedAt) byTitle[norm(n.title)] = n; });
+  created.forEach((note) => {
+    if (!/\[\[/.test(note.contentHtml)) return;
+    const html = note.contentHtml.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (full, target, label) => {
+      const dest = byTitle[norm(target.trim())];
+      if (!dest) return esc(label || target);
+      return '<a href="#nv-note:' + dest.id + '" data-note-id="' + dest.id + '" class="note-link" contenteditable="false">' +
+        esc(label || target) + '</a>';
+    });
+    saveNotePatch({ ...note, contentHtml: html, contentText: plainTextOf(html) });
+  });
+  renderAll();
+  let message = created.length + ' nota(s) importada(s) do ZIP';
+  if (duplicated) message += ', ' + duplicated + ' já existia(m) e não foi(ram) duplicada(s)';
+  if (entries.length > 300) {
+    message += '. ⚠️ O ZIP tinha ' + entries.length + ' arquivos e o limite por importação é 300';
+  }
+  toast(message + '.');
+};
+
+/* ---------------- exportar melhor ---------------- */
+htmlToMarkdown = function (html) {
+  const div = document.createElement('div');
+  div.innerHTML = html || '';
+  const inline = (node) => {
+    let out = '';
+    Array.from(node.childNodes).forEach((child) => {
+      if (child.nodeType === 3) { out += child.textContent; return; }
+      if (child.nodeType !== 1) return;
+      const tag = child.tagName.toLowerCase();
+      const inner = inline(child);
+      if (tag === 'br') out += '\n';
+      else if (tag === 'strong' || tag === 'b') out += inner.trim() ? '**' + inner + '**' : inner;
+      else if (tag === 'em' || tag === 'i') out += inner.trim() ? '*' + inner + '*' : inner;
+      else if (tag === 's' || tag === 'strike' || tag === 'del') out += '~~' + inner + '~~';
+      else if (tag === 'mark') out += '==' + inner + '==';
+      else if (tag === 'code') out += '`' + child.textContent + '`';
+      else if (tag === 'sub') out += '~' + inner + '~';
+      else if (tag === 'sup') out += '^' + inner + '^';
+      else if (tag === 'a') {
+        const href = child.getAttribute('href') || '';
+        if (child.classList.contains('note-link') || href.indexOf('#nv-note:') === 0) {
+          out += '[[' + child.textContent.trim() + ']]';
+        } else if (child.classList.contains('attachment') || child.closest('.attachment')) {
+          out += '[' + child.textContent.trim() + '](' + (href.indexOf('data:') === 0 ? 'anexo-embutido' : href) + ')';
+        } else {
+          out += '[' + child.textContent.trim() + '](' + href + ')';
+        }
+      } else if (tag === 'img') {
+        const src = child.getAttribute('src') || '';
+        out += '![' + (child.getAttribute('alt') || 'imagem') + '](' +
+          (src.indexOf('data:') === 0 ? 'imagem-embutida-na-nota' : src) + ')';
+      } else if (tag === 'input') { /* checkbox tratado na lista */ }
+      else out += inner;
+    });
+    return out;
+  };
+  const listLines = (list, depth) => {
+    const lines = [];
+    const ordered = list.tagName === 'OL';
+    let counter = 1;
+    Array.from(list.children).forEach((li) => {
+      if (li.tagName !== 'LI') return;
+      const clone = li.cloneNode(true);
+      clone.querySelectorAll('ul, ol').forEach((sub) => sub.remove());
+      const cb = li.querySelector(':scope > input[type="checkbox"], :scope > span > input[type="checkbox"]');
+      const indent = '  '.repeat(depth);
+      const text = inline(clone).replace(/\n+/g, ' ').trim();
+      if (cb || list.classList.contains('checklist')) {
+        const done = (cb && cb.hasAttribute('checked')) || li.classList.contains('done');
+        lines.push(indent + '- [' + (done ? 'x' : ' ') + '] ' + text);
+      } else if (ordered) {
+        lines.push(indent + (counter++) + '. ' + text);
+      } else {
+        lines.push(indent + '- ' + text);
+      }
+      Array.from(li.children).forEach((child) => {
+        if (child.tagName === 'UL' || child.tagName === 'OL') {
+          lines.push.apply(lines, listLines(child, depth + 1));
+        }
+      });
+    });
+    return lines;
+  };
+  const tableLines = (table) => {
+    const rows = Array.from(table.rows).map((row) =>
+      Array.from(row.children).map((cell) => inline(cell).replace(/\|/g, '\\|').replace(/\n+/g, ' ').trim()));
+    if (!rows.length) return [];
+    const width = Math.max.apply(null, rows.map((r) => r.length));
+    rows.forEach((r) => { while (r.length < width) r.push(''); });
+    const lines = ['| ' + rows[0].join(' | ') + ' |',
+      '| ' + rows[0].map(() => '---').join(' | ') + ' |'];
+    rows.slice(1).forEach((r) => lines.push('| ' + r.join(' | ') + ' |'));
+    return lines;
+  };
+  const blocks = [];
+  const walkBlock = (node) => {
+    if (node.nodeType === 3) {
+      if (node.textContent.trim()) blocks.push(node.textContent.trim());
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (/^h[1-6]$/.test(tag)) blocks.push('#'.repeat(Number(tag[1])) + ' ' + inline(node).trim());
+    else if (tag === 'p' || tag === 'div') {
+      if (node.classList.contains('callout')) {
+        blocks.push('> 💡 ' + inline(node).trim());
+      } else if (node.classList.contains('attachment')) {
+        const a = node.querySelector('a');
+        blocks.push(a ? inline(node).trim() : node.textContent.trim());
+      } else if (node.querySelector('ul, ol, table')) {
+        Array.from(node.childNodes).forEach(walkBlock);
+      } else {
+        const text = inline(node).trim();
+        if (text) blocks.push(text);
+      }
+    } else if (tag === 'ul' || tag === 'ol') blocks.push(listLines(node, 0).join('\n'));
+    else if (tag === 'table') blocks.push(tableLines(node).join('\n'));
+    else if (tag === 'blockquote') {
+      blocks.push(inline(node).trim().split('\n').map((l) => '> ' + l).join('\n'));
+    } else if (tag === 'pre') blocks.push('```\n' + node.textContent.replace(/\n$/, '') + '\n```');
+    else if (tag === 'hr') blocks.push('---');
+    else if (tag === 'details') {
+      const summary = node.querySelector('summary');
+      blocks.push('**' + (summary ? summary.textContent.trim() : 'Detalhes') + '**\n\n' +
+        Array.from(node.childNodes)
+          .filter((c) => !(c.nodeType === 1 && c.tagName === 'SUMMARY'))
+          .map((c) => (c.nodeType === 1 ? inline(c) : c.textContent)).join(' ').trim());
+    } else if (tag === 'audio') {
+      const src = node.getAttribute('src') || '';
+      blocks.push('[áudio gravado](' + (src.indexOf('data:') === 0 ? 'audio-embutido-na-nota' : src) + ')');
+    } else if (tag === 'img') blocks.push(inline(node.parentElement || div).trim() || '![imagem]()');
+    else Array.from(node.childNodes).forEach(walkBlock);
+  };
+  Array.from(div.childNodes).forEach(walkBlock);
+  return blocks.filter((b) => b && b.trim()).join('\n\n') + '\n';
+};
+function enexTimestamp(iso) {
+  const d = new Date(iso || Date.now());
+  const pad = (v) => String(v).padStart(2, '0');
+  return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' +
+    pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + 'Z';
+}
+function noteToEnexXml(n) {
+  const div = document.createElement('div');
+  div.innerHTML = sanitizeHtml(n.contentHtml || '');
+  const resources = [];
+  const addResource = (dataUrl, name) => {
+    const m = String(dataUrl).match(/^data:([^;,]+);base64,(.*)$/);
+    if (!m) return null;
+    let hash = '';
+    try { hash = md5Bytes(base64ToBytes(m[2])); } catch (e) { return null; }
+    resources.push({ mime: m[1], b64: m[2], hash: hash, name: name || 'arquivo' });
+    return hash;
+  };
+  div.querySelectorAll('img').forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (src.indexOf('data:') === 0) {
+      const hash = addResource(src, (img.getAttribute('alt') || 'imagem') + '.png');
+      if (hash) {
+        const media = document.createElement('en-media');
+        media.setAttribute('type', 'image/png');
+        media.setAttribute('hash', hash);
+        img.replaceWith(media);
+      }
+    }
+  });
+  div.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+    const todo = document.createElement('en-todo');
+    if (cb.hasAttribute('checked')) todo.setAttribute('checked', 'true');
+    cb.replaceWith(todo);
+  });
+  const content = '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<!DOCTYPE en-note SYSTEM "http://xml.evernote.com/pub/enml2.dtd">' +
+    '<en-note>' + div.innerHTML + '</en-note>';
+  const resourceXml = resources.map((r) =>
+    '<resource><data encoding="base64">' + r.b64 + '</data><mime>' + esc(r.mime) + '</mime>' +
+    '<resource-attributes><file-name>' + esc(r.name) + '</file-name></resource-attributes></resource>').join('');
+  return '<note><title>' + esc(n.title || 'Sem título') + '</title>' +
+    '<content><![CDATA[' + content + ']]></content>' +
+    '<created>' + enexTimestamp(n.createdAt) + '</created>' +
+    '<updated>' + enexTimestamp(n.updatedAt) + '</updated>' +
+    (n.tags || []).map((t) => '<tag>' + esc(t) + '</tag>').join('') +
+    resourceXml + '</note>';
+}
+function exportNotesEnex(notes, fileName) {
+  const usable = notes.filter((n) => !n.isLocked);
+  if (!usable.length) { toast('Nenhuma nota exportável (notas com senha ficam de fora).'); return; }
+  const xml = '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export3.dtd">' +
+    '<en-export export-date="' + enexTimestamp(nowIso()) + '" application="Caderno Verde" version="1">' +
+    usable.map(noteToEnexXml).join('') + '</en-export>';
+  downloadFile(fileName, xml, 'application/octet-stream');
+  toast(usable.length + ' nota(s) exportada(s) em .enex (formato do Evernote).');
+}
+function exportNotebookEnex(notebookId) {
+  const ids = notebookAndChildrenIds(notebookId);
+  const nb = state.notebooks.find((x) => x.id === notebookId);
+  const notes = activeNotes().filter((n) => ids.includes(n.notebookId));
+  exportNotesEnex(notes, 'caderno-' + ((nb && nb.name) || 'notas').replace(/[\\/:*?"<>|]/g, '-') + '.enex');
+}
+function printNotebook(notebookId) {
+  const ids = notebookAndChildrenIds(notebookId);
+  const nb = state.notebooks.find((x) => x.id === notebookId);
+  const notes = activeNotes().filter((n) => ids.includes(n.notebookId) && !n.isLocked);
+  if (!notes.length) { toast('Este caderno não tem notas para imprimir.'); return; }
+  const area = document.createElement('div');
+  area.className = 'print-notebook-area';
+  area.innerHTML = '<h1>' + esc((nb && nb.name) || 'Caderno') + '</h1>' + notes.map((n) =>
+    '<section class="print-note"><h2>' + esc(n.title || 'Sem título') + '</h2>' +
+    '<p class="print-meta">' + esc(fmtDate(n.updatedAt)) +
+    (n.tags && n.tags.length ? ' · ' + n.tags.map((t) => '#' + esc(t)).join(' ') : '') + '</p>' +
+    sanitizeHtml(n.contentHtml || '') + '</section>').join('');
+  document.body.appendChild(area);
+  document.body.classList.add('printing-notebook');
+  const cleanup = () => {
+    document.body.classList.remove('printing-notebook');
+    area.remove();
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(() => { window.print(); setTimeout(cleanup, 1000); }, 60);
+  toast('Imprimindo ' + notes.length + ' nota(s) do caderno (notas com senha ficam de fora).');
+}
+const _openExportMenu = openExportMenu;
+openExportMenu = function () {
+  _openExportMenu();
+  const n = currentNote(); if (!n) return;
+  const body = $('#modal-body');
+  const extra = [
+    ['🐘 Evernote (.enex) desta nota', () => exportNotesEnex([{ ...n, contentHtml: cleanEditorHtml($('#note-editor')) }], noteFileName(n, '.enex'))],
+    ['📤 Compartilhar pelo aparelho', () => shareCurrentNote()]
+  ];
+  if (n.notebookId) {
+    extra.push(['🖨️ Imprimir o caderno inteiro', () => printNotebook(n.notebookId)]);
+    extra.push(['🐘 Evernote (.enex) do caderno inteiro', () => exportNotebookEnex(n.notebookId)]);
+  }
+  extra.forEach(([label, fn]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn-ghost btn-block'; b.style.textAlign = 'left';
+    b.textContent = label;
+    b.addEventListener('click', () => { closeModal(); fn(); });
+    body.appendChild(b);
+  });
+};
+
+/* ---------------- backup no Google Drive do usuário ----------------
+ * Sem servidor: pede ao Google uma permissão só para arquivos criados pelo
+ * Caderno Verde (escopo drive.file) e envia o backup para o Drive dele. */
+async function backupToGoogleDrive() {
+  if (state.mode !== 'cloud' || !auth) {
+    toast('Entre com o Google primeiro para salvar o backup no seu Drive.');
+    return;
+  }
+  toast('O Google vai pedir permissão para o Caderno Verde guardar o backup no seu Drive. ' +
+    'Ele só enxerga os arquivos que ele mesmo cria.');
+  try {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.addScope('https://www.googleapis.com/auth/drive.file');
+    const cred = await auth.currentUser.reauthenticateWithPopup(provider);
+    const accessToken = cred.credential && cred.credential.accessToken;
+    if (!accessToken) throw new Error('sem token');
+    const data = backupData();
+    const fileName = 'caderno-verde-backup-' + todayIsoLocal() + '.json';
+    const boundary = 'cv' + Math.random().toString(36).slice(2);
+    const body =
+      '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify({ name: fileName, mimeType: 'application/json' }) +
+      '\r\n--' + boundary + '\r\nContent-Type: application/json\r\n\r\n' +
+      JSON.stringify(data) + '\r\n--' + boundary + '--';
+    const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        'Content-Type': 'multipart/related; boundary=' + boundary
+      },
+      body: body
+    });
+    if (!response.ok) throw new Error('Drive respondeu ' + response.status);
+    toast('☁️ Backup salvo no seu Google Drive: ' + fileName);
+  } catch (e) {
+    console.error(e);
+    if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) {
+      toast('Backup no Drive cancelado. Nada foi alterado; o backup em ZIP continua disponível.');
+    } else {
+      toast('Não foi possível salvar no Drive agora. O backup em ZIP continua disponível nas configurações.');
+    }
+  }
+}
+
+/* ---------------- digital/rosto com segredo reforçado (PRF) ----------------
+ * Onde o aparelho permite, o segredo que protege as senhas lembradas é
+ * derivado da própria digital/rosto (extensão PRF do WebAuthn) e não fica
+ * guardado no aparelho. Onde não permite, vale o segredo do aparelho —
+ * limitação explicada nas configurações. */
+async function prfSecret(credentialId, saltB64) {
+  try {
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: 'public-key', id: b64decode(credentialId) }],
+        userVerification: 'required',
+        timeout: 60000,
+        extensions: { prf: { eval: { first: b64decode(saltB64) } } }
+      }
+    });
+    const results = assertion.getClientExtensionResults();
+    const output = results && results.prf && results.prf.results && results.prf.results.first;
+    if (!output) return null;
+    const digest = await crypto.subtle.digest('SHA-256', output);
+    return b64encode(new Uint8Array(digest));
+  } catch (e) { return null; }
+}
+registerBiometric = async function () {
+  if (!(await biometricAvailable())) {
+    toast('Este aparelho/navegador não tem desbloqueio por digital ou rosto.');
+    return false;
+  }
+  try {
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'Caderno Verde' },
+        user: {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          name: (state.user && state.user.email) || 'caderno-verde',
+          displayName: (state.user && state.user.name) || 'Caderno Verde'
+        },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+        timeout: 60000,
+        extensions: { prf: {} }
+      }
+    });
+    const data = webAuthnData() || {};
+    data.credentialId = b64encode(new Uint8Array(cred.rawId));
+    const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+    if (ext.prf && ext.prf.enabled) {
+      // Aparelho com PRF: o segredo nasce da digital, não fica guardado.
+      data.prfSalt = b64encode(crypto.getRandomValues(new Uint8Array(32)));
+      const secret = await prfSecret(data.credentialId, data.prfSalt);
+      if (secret) {
+        data.deviceSecret = secret;
+        data.prf = true;
+        data.notePasswords = {}; // senhas lembradas com o segredo antigo não valem mais
+      }
+    }
+    if (!data.deviceSecret) data.deviceSecret = b64encode(crypto.getRandomValues(new Uint8Array(32)));
+    saveWebAuthnData(data);
+    toast(data.prf
+      ? 'Digital/rosto ativado com proteção reforçada neste aparelho.'
+      : 'Digital/rosto ativado neste aparelho.');
+    refreshBiometricButtons();
+    return true;
+  } catch (e) {
+    toast('Não foi possível ativar a digital/rosto neste aparelho.');
+    return false;
+  }
+};
+verifyBiometric = async function () {
+  const data = webAuthnData();
+  if (!data || !data.credentialId) return false;
+  if (data.prf && data.prfSalt) {
+    const secret = await prfSecret(data.credentialId, data.prfSalt);
+    if (!secret) return false;
+    if (secret !== data.deviceSecret) {
+      // Segredo derivado mudou (ex.: digital recadastrada): atualiza e
+      // esquece as senhas lembradas, que não abrem mais com ele.
+      data.deviceSecret = secret;
+      data.notePasswords = {};
+      saveWebAuthnData(data);
+    }
+    return true;
+  }
+  try {
+    await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: 'public-key', id: b64decode(data.credentialId) }],
+        userVerification: 'required',
+        timeout: 60000
+      }
+    });
+    return true;
+  } catch (e) { return false; }
+};
+
+/* ---------------- estatísticas: sequência, meta e diário ---------------- */
+const _openStatsModal = openStatsModal;
+openStatsModal = function () {
+  _openStatsModal();
+  const body = $('#modal-body');
+  const wrap = body.firstElementChild;
+  if (!wrap) return;
+  const stats = writingStats();
+  const extra = document.createElement('div');
+  const goalPct = Math.min(100, Math.round((stats.todayWords / Math.max(1, stats.goal)) * 100));
+  extra.innerHTML =
+    '<div class="stats-grid">' +
+    '<div class="stat-card"><strong>🔥 ' + stats.streak + '</strong><span>dias seguidos escrevendo</span></div>' +
+    '<div class="stat-card"><strong>' + stats.todayWords + ' / ' + stats.goal + '</strong><span>palavras hoje (meta diária)</span></div>' +
+    '<div class="stat-card"><strong>' + countOpenTasks() + '</strong><span>tarefas abertas</span></div>' +
+    '</div>' +
+    '<div class="list-progress"><div class="progress-track"><div class="progress-fill" style="width:' + goalPct + '%"></div></div>' +
+    '<span>' + goalPct + '% da meta de hoje' + (goalPct >= 100 ? ' 🎉' : '') + '</span></div>' +
+    '<p class="muted">No calendário abaixo, toque num dia para abrir a nota do diário daquele dia. 📔 marca os dias que já têm diário.</p>';
+  wrap.insertBefore(extra, wrap.firstChild);
+  // Marca os dias com diário e oferece abrir o diário ao tocar no dia.
+  const markDiaryDays = () => {
+    const head = wrap.querySelector('.cal-head strong');
+    if (!head) return;
+    const months = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+      'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+    const m = head.textContent.trim().toLowerCase().match(/^(\S+) de (\d{4})$/);
+    if (!m) return;
+    const month = months.indexOf(m[1]);
+    const year = parseInt(m[2], 10);
+    if (month < 0) return;
+    wrap.querySelectorAll('.cal-day').forEach((btn) => {
+      const day = parseInt(btn.dataset.day, 10);
+      const date = new Date(year, month, day);
+      const hasDiary = activeNotes().some((n) =>
+        (n.tags || []).includes('diario') && n.title === dailyTitle(date));
+      if (hasDiary && !btn.querySelector('.cal-diary')) {
+        const mark = document.createElement('i');
+        mark.className = 'cal-diary';
+        mark.textContent = '📔';
+        btn.appendChild(mark);
+      }
+    });
+  };
+  markDiaryDays();
+  wrap.addEventListener('click', (e) => {
+    const navBtn = e.target.closest('[data-cal]');
+    if (navBtn) { setTimeout(markDiaryDays, 30); return; }
+    const dayBtn = e.target.closest('.cal-day');
+    if (!dayBtn) return;
+    const head = wrap.querySelector('.cal-head strong');
+    if (!head) return;
+    const months = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+      'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+    const m = head.textContent.trim().toLowerCase().match(/^(\S+) de (\d{4})$/);
+    if (!m) return;
+    const date = new Date(parseInt(m[2], 10), months.indexOf(m[1]), parseInt(dayBtn.dataset.day, 10));
+    setTimeout(() => {
+      const box = wrap.querySelector('.cal-day-notes');
+      if (!box || box.querySelector('.cal-diary-btn')) return;
+      const diaryBtn = document.createElement('button');
+      diaryBtn.type = 'button';
+      diaryBtn.className = 'btn-primary btn-block cal-diary-btn';
+      diaryBtn.textContent = '📔 Abrir o diário de ' + date.toLocaleDateString('pt-BR');
+      diaryBtn.addEventListener('click', () => { closeModal(); openDailyNoteFor(date); });
+      box.appendChild(diaryBtn);
+    }, 30);
+  });
+};
+
+/* ---------------- configurações: avisos, arquivos, Drive, meta ---------------- */
+const _appendSettingsExtras = appendSettingsExtras;
+appendSettingsExtras = function (wrap) {
+  _appendSettingsExtras(wrap);
+
+  // Avisos de lembrete
+  const notif = settingsSection('🔔 Avisos de lembrete');
+  const permission = ('Notification' in window) ? Notification.permission : 'unsupported';
+  notif.innerHTML += '<p class="muted">Quando um lembrete vence, o Caderno Verde avisa neste aparelho ' +
+    'e você pode adiar por 10 minutos ou 1 hora. <strong>Limitação:</strong> como não há servidor, ' +
+    'o aviso aparece com o app aberto ou logo que você abre o app — ele não acorda o celular com o app ' +
+    'totalmente fechado. O número no ícone do app mostra lembretes e prazos vencidos.</p>' +
+    '<p class="muted">Situação neste aparelho: ' +
+    (permission === 'granted' && prefs.notifications ? 'avisos ativados ✅'
+      : permission === 'denied' ? 'permissão negada nas configurações do aparelho/navegador'
+      : permission === 'unsupported' ? 'este aparelho/navegador não mostra notificações'
+      : 'avisos ainda não ativados') + '</p>';
+  const notifBtn = document.createElement('button');
+  notifBtn.type = 'button'; notifBtn.className = 'btn-primary';
+  notifBtn.textContent = notificationsEnabled() ? '🔔 Avisos já ativados (testar)' : '🔔 Ativar avisos neste aparelho';
+  notifBtn.addEventListener('click', async () => {
+    if (await enableNotifications()) {
+      try {
+        const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+        if (reg && reg.showNotification) {
+          reg.showNotification('📗 Caderno Verde', { body: 'Os avisos de lembrete estão funcionando neste aparelho.', icon: 'icon-192.png' });
+        }
+      } catch (e) {}
+    }
+  });
+  const notifOff = document.createElement('button');
+  notifOff.type = 'button'; notifOff.className = 'btn-ghost';
+  notifOff.textContent = 'Desativar avisos';
+  notifOff.addEventListener('click', () => {
+    prefs.notifications = false;
+    savePrefs();
+    toast('Avisos de lembrete desativados neste aparelho.');
+  });
+  notif.appendChild(notifBtn); notif.appendChild(notifOff);
+  wrap.appendChild(notif);
+
+  // Fotos e anexos na nuvem
+  const files = settingsSection('🖼️ Fotos e anexos na nuvem');
+  files.innerHTML += '<p class="muted">Com o armazenamento de arquivos ativo, fotos, áudios e anexos ' +
+    '(PDF, documentos) ficam guardados como arquivos na sua nuvem e a nota guarda só o link — ' +
+    'a nota fica leve e sincroniza rápido. Sem ele, arquivos pequenos ficam dentro da própria nota ' +
+    'e arquivos grandes são recusados com aviso.</p>' +
+    '<p class="muted">Situação: ' + (storageReady()
+      ? 'pronto para usar neste aparelho. Se o armazenamento ainda não foi ativado no Firebase, ' +
+        'o primeiro arquivo grande vai avisar. Ativação (uma única vez): siga o arquivo ' +
+        'FIREBASE_STORAGE_SETUP.md do projeto.'
+      : 'entre com o Google para usar. A ativação no Firebase é feita uma única vez, ' +
+        'seguindo o arquivo FIREBASE_STORAGE_SETUP.md do projeto.') + '</p>';
+  wrap.appendChild(files);
+
+  // Backup no Drive + meta diária
+  const drive = settingsSection('☁️ Backup no Google Drive e meta de escrita');
+  drive.innerHTML += '<p class="muted">Guarde uma cópia completa (notas, cadernos, modelos, aparência e ' +
+    'configurações) no seu próprio Google Drive. O Google pede permissão uma vez; o Caderno Verde só ' +
+    'enxerga os arquivos que ele mesmo cria. O backup em ZIP continua disponível.</p>' +
+    '<label>Meta diária de palavras<input id="m-pref-goal" type="number" min="10" max="10000" step="10" value="' +
+    (prefs.dailyWordGoal || 200) + '"></label>';
+  const driveBtn = document.createElement('button');
+  driveBtn.type = 'button'; driveBtn.className = 'btn-primary';
+  driveBtn.textContent = '☁️ Salvar backup no meu Google Drive';
+  driveBtn.addEventListener('click', backupToGoogleDrive);
+  const goalBtn = document.createElement('button');
+  goalBtn.type = 'button'; goalBtn.className = 'btn-ghost';
+  goalBtn.textContent = 'Salvar meta diária';
+  goalBtn.addEventListener('click', () => {
+    const value = parseInt(drive.querySelector('#m-pref-goal').value, 10);
+    prefs.dailyWordGoal = Number.isFinite(value) && value >= 10 ? value : 200;
+    savePrefs();
+    toast('Meta diária: ' + prefs.dailyWordGoal + ' palavras.');
+  });
+  drive.appendChild(driveBtn); drive.appendChild(goalBtn);
+  wrap.appendChild(drive);
+
+  // Limitação da digital/PIN em linguagem simples
+  const bioNote = settingsSection('🔐 O que a digital e o PIN protegem');
+  const bioData = webAuthnData();
+  bioNote.innerHTML += '<p class="muted">O PIN e a digital protegem <strong>este aparelho</strong>: ' +
+    'quem pega seu celular desbloqueado não abre o caderno sem eles. ' +
+    (bioData && bioData.prf
+      ? 'Neste aparelho a proteção é reforçada: o segredo nasce da sua digital e não fica guardado. '
+      : 'Neste aparelho, o segredo da digital fica guardado no próprio aparelho (limitação do navegador); ' +
+        'alguém com acesso técnico total ao aparelho poderia contorná-lo. ') +
+    'As <strong>notas com senha</strong> são diferentes: elas são criptografadas de verdade e só abrem ' +
+    'com a senha, em qualquer aparelho — e sem recuperação se você esquecer. ' +
+    'Esquecer o PIN: no modo nuvem, só removemos depois de confirmar seu login Google; ' +
+    'no modo local (sem login), não há como confirmar quem você é, por isso pedimos digitar REMOVER.</p>';
+  wrap.appendChild(bioNote);
+};
+
+/* ---------------- paleta: comandos novos ---------------- */
+const _extraPaletteCommands = extraPaletteCommands;
+extraPaletteCommands = function () {
+  const commands = _extraPaletteCommands();
+  commands.push(
+    { kind: 'Ação', label: 'Todas as tarefas juntas', run: () => goView('alltasks') },
+    { kind: 'Ação', label: 'Revisão com flashcards', run: () => openFlashcards() },
+    { kind: 'Ação', label: 'Desenhar à mão na nota', run: () => { if (state.openNoteId) openDrawingModal(); else toast('Abra uma nota primeiro.'); } },
+    { kind: 'Ação', label: 'Compartilhar esta nota', run: () => shareCurrentNote() },
+    { kind: 'Ação', label: 'Salvar backup no Google Drive', run: () => backupToGoogleDrive() },
+    { kind: 'Ação', label: 'Ativar avisos de lembrete', run: () => enableNotifications() }
+  );
+  (prefs.savedSearches || []).forEach((s) => {
+    commands.push({
+      kind: 'Busca salva', label: '⭐ ' + s.name, hint: s.query,
+      run: () => {
+        state.query = s.query;
+        const input = $('#search-input');
+        if (input) input.value = s.query;
+        if (state.view === 'home') state.view = 'inbox';
+        renderAll();
+      }
+    });
+  });
+  return commands;
+};
+
+/* ---------------- entrar no app: rascunho, lembretes, parâmetros ---------------- */
+const _enterApp = enterApp;
+enterApp = function (user, mode) {
+  _enterApp(user, mode);
+  loadScratchpadLocal();
+  checkRemindersNow();
+  updateAppBadge();
+  if (mode === 'local') {
+    // Sem nuvem não há "primeira sincronização": aplica já.
+    applyUrlParams();
+    maybeShowWelcome();
+  }
+};
+let reminderInterval = null;
+function initExtras2() {
+  readUrlParams();
+  const on = (id, event, fn) => { const el = $(id); if (el) el.addEventListener(event, fn); };
+  on('#btn-conflict-mine', 'click', () => resolveConflict(true));
+  on('#btn-conflict-theirs', 'click', () => resolveConflict(false));
+  on('#btn-save-search', 'click', saveCurrentSearch);
+  on('#btn-flashcards', 'click', openFlashcards);
+  on('#btn-share-note', 'click', shareCurrentNote);
+  on('#tb-attach-file', 'change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    insertAttachmentFile(file);
+  });
+  on('#tb-ocr-file', 'change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    ocrImageFile(file);
+  });
+  const scratch = $('#scratchpad');
+  if (scratch) {
+    loadScratchpadLocal();
+    scratch.addEventListener('input', () => {
+      clearTimeout(scratchTimer);
+      scratchTimer = setTimeout(persistScratchpad, 600);
+    });
+    scratch.addEventListener('blur', persistScratchpad);
+  }
+  const ed = $('#note-editor');
+  if (ed) {
+    ed.addEventListener('click', (e) => {
+      const cell = e.target.closest ? e.target.closest('td, th') : null;
+      if (cell) showTableTools(cell.closest('table'));
+      else if (!e.target.closest || !e.target.closest('.table-tools')) hideTableTools();
+    });
+    ed.addEventListener('keyup', () => {
+      const cell = currentTableCell();
+      if (cell) showTableTools(cell.closest('table'));
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (tableToolsEl && !e.target.closest('.table-tools') &&
+        !(e.target.closest && e.target.closest('#note-editor'))) hideTableTools();
+  });
+  window.addEventListener('scroll', hideTableTools, true);
+  bindDragDropFiles();
+  watchServiceWorkerUpdates();
+  if (!reminderInterval) {
+    reminderInterval = setInterval(checkRemindersNow, 30000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkRemindersNow();
+  });
+}
+document.addEventListener('DOMContentLoaded', initExtras2);
