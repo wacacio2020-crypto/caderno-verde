@@ -253,21 +253,51 @@
             <span id="reminder-badge" class="reminder-badge hidden"></span>
           </div>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
+            <button data-cmd="undo" type="button" title="Desfazer (Ctrl+Z)">↩</button>
+            <button data-cmd="redo" type="button" title="Refazer (Ctrl+Y)">↪</button>
+            <span class="tb-sep"></span>
+            <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
+            <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
+            <button data-cmd="formatBlock:h3" type="button" title="Subtítulo">H3</button>
+            <button data-cmd="formatBlock:p" type="button" title="Texto normal">P</button>
+            <span class="tb-sep"></span>
             <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)"><b>B</b></button>
             <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)"><i>I</i></button>
             <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)"><u>U</u></button>
-            <button data-cmd="formatBlock:h1" type="button" title="Título grande">H1</button>
-            <button data-cmd="formatBlock:h2" type="button" title="Título">H2</button>
+            <button data-cmd="strikeThrough" type="button" title="Tachado"><s>S</s></button>
+            <span class="tb-sep"></span>
+            <button data-cmd="highlight" type="button" title="Marca-texto">🖍 Marca</button>
+            <input id="tb-highlight-color" type="color" value="#fff176" title="Cor do marca-texto" aria-label="Cor do marca-texto">
+            <button data-cmd="textColor" type="button" title="Cor do texto"><span class="tb-color-a">A</span> Cor</button>
+            <input id="tb-text-color" type="color" value="#c0392b" title="Escolher cor do texto" aria-label="Escolher cor do texto">
+            <span class="tb-sep"></span>
             <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores">• Lista</button>
             <button data-cmd="insertOrderedList" type="button" title="Lista numerada">1. Lista</button>
             <button data-cmd="checklist" type="button" title="Lista de tarefas">☑ Tarefas</button>
+            <span class="tb-sep"></span>
+            <button data-cmd="justifyLeft" type="button" title="Alinhar à esquerda">Esq</button>
+            <button data-cmd="justifyCenter" type="button" title="Centralizar">Centro</button>
+            <button data-cmd="justifyRight" type="button" title="Alinhar à direita">Dir</button>
+            <button data-cmd="justifyFull" type="button" title="Justificar">Just</button>
+            <button data-cmd="outdent" type="button" title="Diminuir recuo">⇤</button>
+            <button data-cmd="indent" type="button" title="Aumentar recuo">⇥</button>
+            <span class="tb-sep"></span>
+            <button data-cmd="subscript" type="button" title="Subscrito">x₂</button>
+            <button data-cmd="superscript" type="button" title="Sobrescrito">x²</button>
+            <span class="tb-sep"></span>
             <button data-cmd="formatBlock:blockquote" type="button" title="Citação">❝ Citação</button>
             <button data-cmd="formatBlock:pre" type="button" title="Código">&lt;/&gt; Código</button>
             <button data-cmd="createLink" type="button" title="Link">🔗 Link</button>
+            <button data-cmd="image" type="button" title="Inserir imagem">🖼 Imagem</button>
+            <button data-cmd="table" type="button" title="Inserir tabela">▦ Tabela</button>
+            <button data-cmd="insertHorizontalRule" type="button" title="Linha horizontal">― Linha</button>
+            <span class="tb-sep"></span>
             <button data-cmd="math" type="button" title="Fórmula (KaTeX)">∑ Fórmula</button>
             <button data-cmd="mermaid" type="button" title="Diagrama (Mermaid)">⬢ Diagrama</button>
             <button id="btn-record-audio" type="button" title="Gravar áudio">🎙️ Áudio</button>
+            <span class="tb-sep"></span>
             <button data-cmd="removeFormat" type="button" title="Limpar formatação">✕ Limpar</button>
+            <input id="tb-image-file" type="file" accept="image/*" hidden>
           </div>
           <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
           <div class="editor-footer">

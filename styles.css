@@ -279,6 +279,15 @@ h1, h2, h3 { line-height: 1.25; }
 .toolbar button { background: none; border: none; border-radius: 6px; padding: 6px 9px; font-size: 14px; }
 .toolbar button:hover { background: var(--bg); }
 .toolbar button.recording { background: #fdecea; color: var(--danger); }
+.toolbar button.active { background: var(--accent-soft); color: var(--accent-dark); }
+.toolbar .tb-sep { width: 1px; align-self: stretch; background: var(--border); margin: 2px 1px; }
+.toolbar input[type="color"] { width: 28px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; cursor: pointer; }
+.tb-color-a { font-weight: 700; border-bottom: 3px solid #c0392b; }
+.note-editor table { border-collapse: collapse; margin: 10px 0; width: 100%; }
+.note-editor th, .note-editor td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; min-width: 60px; }
+.note-editor th { background: var(--bg); }
+.note-editor img { max-width: 100%; height: auto; border-radius: 8px; }
+.note-editor hr { border: none; border-top: 2px solid var(--border); margin: 14px 0; }
 .note-editor {
   min-height: 320px; padding: 16px; background: var(--surface-2);
   border: 1px solid var(--border); border-top: none; border-radius: 0 0 10px 10px;
@@ -394,6 +403,8 @@ h1, h2, h3 { line-height: 1.25; }
   .sidebar.open { transform: none; }
   .btn-close-menu { display: block; margin-left: auto; }
   #note-title { font-size: 22px; }
+  .toolbar { flex-wrap: nowrap; overflow-x: auto; }
+  .toolbar button, .toolbar input[type="color"] { flex: 0 0 auto; }
   .kanban-board { flex-direction: column; overflow: visible; }
   .kanban-col { min-width: 0; }
 }

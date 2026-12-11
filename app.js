@@ -1889,6 +1889,14 @@ function bindEvents() {
     } else if (cmd === 'mermaid') {
       document.execCommand('insertHTML', false, '<pre class="mermaid">graph TD\n  A[Início] --> B[Fim]</pre><p></p>');
       toast('Edite o texto do diagrama dentro do bloco; ele é renderizado ao abrir a nota.');
+    } else if (cmd === 'highlight') {
+      applyColor('hiliteColor', $('#tb-highlight-color').value);
+    } else if (cmd === 'textColor') {
+      applyColor('foreColor', $('#tb-text-color').value);
+    } else if (cmd === 'table') {
+      insertTable();
+    } else if (cmd === 'image') {
+      $('#tb-image-file').click();
     } else if (cmd.startsWith('formatBlock:')) {
       document.execCommand('formatBlock', false, cmd.split(':')[1]);
     } else if (cmd === 'removeFormat') {
@@ -1898,6 +1906,83 @@ function bindEvents() {
     }
     scheduleSave();
   }));
+  // ---- Barra de formatação: cores, tabela, imagem e estado ativo ----
+  let savedRange = null;
+  document.addEventListener('selectionchange', () => {
+    const s = window.getSelection();
+    if (s && s.rangeCount && ed.contains(s.anchorNode)) {
+      savedRange = s.getRangeAt(0).cloneRange();
+      updateToolbarState();
+    }
+  });
+  function restoreSelection() {
+    ed.focus();
+    if (savedRange) {
+      const s = window.getSelection();
+      s.removeAllRanges(); s.addRange(savedRange);
+    }
+  }
+  function applyColor(command, color) {
+    restoreSelection();
+    try { document.execCommand('styleWithCSS', false, true); } catch (err) {}
+    if (!document.execCommand(command, false, color) && command === 'hiliteColor') {
+      document.execCommand('backColor', false, color);
+    }
+    scheduleSave();
+  }
+  $('#tb-highlight-color').addEventListener('input', (e) => applyColor('hiliteColor', e.target.value));
+  $('#tb-text-color').addEventListener('input', (e) => applyColor('foreColor', e.target.value));
+  function insertTable() {
+    const answer = prompt('Tabela: linhas x colunas (ex.: 3x3)', '3x3');
+    if (!answer) return;
+    const m = answer.toLowerCase().match(/(\d+)\s*x\s*(\d+)/);
+    const rows = Math.min(30, Math.max(1, m ? parseInt(m[1], 10) : 3));
+    const cols = Math.min(10, Math.max(1, m ? parseInt(m[2], 10) : 3));
+    let html = '<table><tbody>';
+    for (let r = 0; r < rows; r++) {
+      html += '<tr>';
+      for (let c = 0; c < cols; c++) html += (r === 0 ? '<th>Coluna ' + (c + 1) + '</th>' : '<td></td>');
+      html += '</tr>';
+    }
+    html += '</tbody></table><p></p>';
+    restoreSelection();
+    document.execCommand('insertHTML', false, html);
+    scheduleSave();
+  }
+  $('#tb-image-file').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1200;
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        restoreSelection();
+        document.execCommand('insertHTML', false, '<p><img src="' + dataUrl + '" alt=""></p><p></p>');
+        scheduleSave();
+        if (dataUrl.length > 700000) toast('Imagem grande: ela pode não sincronizar na nuvem.');
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+  const stateCmds = ['bold', 'italic', 'underline', 'strikeThrough', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull', 'subscript', 'superscript'];
+  function updateToolbarState() {
+    stateCmds.forEach((c) => {
+      const btn = document.querySelector('.toolbar button[data-cmd="' + c + '"]');
+      if (!btn) return;
+      let on = false;
+      try { on = document.queryCommandState(c); } catch (err) {}
+      btn.classList.toggle('active', !!on);
+    });
+  }
   $('#btn-record-audio').addEventListener('click', (e) => toggleAudioRecording(e.currentTarget));
   $('#tag-input').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
