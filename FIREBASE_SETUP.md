@@ -138,3 +138,59 @@ Se as notas pararem de carregar ou salvar depois da troca:
 
 Nada é apagado ao trocar as regras: elas só controlam quem pode ler e
 escrever. Suas notas continuam guardadas do mesmo jeito.
+
+## Ativar a API do Google Drive (backup e anexos) — obrigatório
+
+O login e as notas usam o Firebase. Já o **backup no Drive** e os
+**anexos grandes** (foto, áudio, PDF) usam a API do Google Drive do
+mesmo projeto. Se essa API não estiver ativada, o Google recusa tudo
+com **erro 403**, mesmo com o login funcionando — o Caderno Verde
+mostra o aviso "A API do Google Drive ainda não está ativada…".
+
+### Passo a passo (2 minutos, uma vez só)
+
+1. Abra https://console.cloud.google.com e entre com a sua conta Google
+   (a mesma do Caderno Verde).
+2. No topo da página, confira o projeto escolhido: tem que ser
+   **`caderno-verde-muse-333fa`**. Se estiver outro, clique no nome do
+   projeto e escolha esse.
+3. Menu (☰) → **APIs e serviços → Biblioteca**.
+4. Na busca, digite **Google Drive API** e clique no resultado
+   "Google Drive API".
+5. Clique em **Ativar** (Enable). Se já aparecer "Gerenciar" em vez de
+   "Ativar", ela já estava ativada — pule para o passo 7.
+6. Aguarde: pode levar **alguns minutos** para a ativação valer em todo
+   o Google. Não precisa fazer mais nada nessa tela.
+7. Volte ao Caderno Verde, abra **Configurações → ☁️ Fotos, áudios e
+   anexos no seu Google Drive** e toque em **🩺 Testar o Drive agora**.
+   Tem que aparecer "✅ Conectado de verdade…". Depois toque em
+   **Fazer backup agora** para confirmar.
+
+Ativar a API é gratuito para o uso do Caderno Verde (os arquivos contam
+nos seus 15 GB gratuitos do Drive). Não pede cartão.
+
+### Se o teste ainda recusar
+
+- **"O Google não liberou o acesso ao Drive"**: na janela do Google, a
+  permissão do Drive ficou desmarcada. Toque em **Conectar ao meu
+  Google Drive** de novo e **marque/aceite** a permissão do Google
+  Drive antes de continuar.
+- **Tela de consentimento / usuário de teste**: se o Google disser que
+  o app está em teste ou não verificado, confira em
+  console.cloud.google.com → projeto `caderno-verde-muse-333fa` →
+  **APIs e serviços → Tela de consentimento OAuth**: o seu e-mail
+  precisa estar como usuário de teste (ou o app publicado). É a sua
+  própria conta, então pode continuar pela opção avançada quando o
+  Google mostrar esse aviso.
+- **Esperou e continua 403**: confira se ativou a API no projeto certo
+  (`caderno-verde-muse-333fa`, passo 2) — ativar em outro projeto não
+  resolve. Aguarde mais alguns minutos e teste de novo.
+
+### Voltar atrás (desativar)
+
+Se um dia quiser desligar: console.cloud.google.com → projeto
+`caderno-verde-muse-333fa` → **APIs e serviços → APIs e serviços
+ativados → Google Drive API → Desativar API**. Isso só impede o
+Caderno Verde de guardar/ler arquivos no Drive: as notas continuam
+sincronizando pelo Firebase e nenhum arquivo já guardado é apagado.
+Para voltar a usar, é só ativar de novo pelo passo a passo acima.

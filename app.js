@@ -10,7 +10,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-12-11';
+const APP_VERSION = '2026-12-12-12';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -5227,6 +5227,8 @@ let driveTokenExpiresAt = 0;
 let driveAuthPromise = null;
 let driveFolderId = '';
 let driveFolderPromise = null;
+let driveFolderWarning = null; // último problema ao procurar/criar a pasta
+let driveForceConsent = false; // permissão recusada: pedir de novo marcando a caixinha
 let driveProgressTimer = null;
 let driveSavedRange = null;
 const driveObjectUrls = new Map();
@@ -5257,6 +5259,25 @@ function driveErrorMessage(e) {
   if (code === 'auth/network-request-failed' || code === 'drive-offline' || code === 'drive-timeout') {
     return 'A conexão com o Google caiu no meio do caminho. Confira a internet e tente de novo.';
   }
+  if (code === 'drive-api-disabled') {
+    return 'A API do Google Drive ainda não está ativada no projeto do Caderno Verde ' +
+      '(caderno-verde-muse-333fa). Sem isso o Google recusa tudo com erro 403. ' +
+      'Ative em console.cloud.google.com → escolha o projeto caderno-verde-muse-333fa → ' +
+      'APIs e serviços → Biblioteca → Google Drive API → Ativar. ' +
+      'Pode levar alguns minutos para valer; depois toque em Tentar de novo. ' +
+      'O passo a passo completo está no arquivo FIREBASE_SETUP.md do projeto.';
+  }
+  if (code === 'drive-permission') {
+    return 'O Google não liberou o acesso ao Drive para o Caderno Verde. Toque de novo para ' +
+      'reconectar e, na janela do Google, aceite (marque) a permissão do Google Drive antes de continuar.';
+  }
+  if (code === 'drive-quota') {
+    return 'Seu Google Drive está sem espaço livre. Apague arquivos grandes ou esvazie a lixeira ' +
+      'do Drive e tente de novo.';
+  }
+  if (code === 'drive-rate-limit') {
+    return 'O Google pediu para esperar um pouco (muitos pedidos seguidos). Aguarde alguns minutos e tente de novo.';
+  }
   if (code === 'drive-login') return 'Entre com o Google primeiro para usar o seu Drive.';
   if (code === 'drive-auth-expired' || code === 'drive-auth-needed' || code === 'drive-no-token') {
     return 'A permissão do Drive venceu ou não foi concluída. Toque de novo e aceite a permissão do Google.';
@@ -5275,6 +5296,51 @@ function driveError(code, message) {
   e.code = code;
   e.isDriveError = true;
   return e;
+}
+/* Lê o corpo do erro da API do Drive (reason/message) e traduz.
+ * O 403 sozinho não diz nada: pode ser API não ativada no projeto
+ * (accessNotConfigured — a causa mais comum quando o login funciona
+ * mas o Drive recusa tudo), permissão não aceita na janela do Google
+ * (insufficientPermissions), Drive cheio ou limite de pedidos. */
+function driveApiErrorFromBody(status, body, context) {
+  const apiErr = (body && body.error) || {};
+  const first = (Array.isArray(apiErr.errors) && apiErr.errors[0]) || {};
+  const reason = String(first.reason || apiErr.status || '');
+  const rawMessage = String(apiErr.message || '');
+  const where = context ? ' (' + context + ')' : '';
+  let code = 'drive-api';
+  if (/accessNotConfigured|SERVICE_DISABLED/i.test(reason) ||
+      /has not been used|is disabled|not been enabled/i.test(rawMessage)) {
+    code = 'drive-api-disabled';
+  } else if (/insufficientPermissions|insufficient_scope|PERMISSION_DENIED|forbidden/i.test(reason) ||
+      /insufficient.*(permission|scope)/i.test(rawMessage)) {
+    code = 'drive-permission';
+    driveForceConsent = true; // próxima janela pede a permissão de novo
+    clearDriveToken();
+  } else if (/storageQuotaExceeded/i.test(reason) || /storage quota/i.test(rawMessage)) {
+    code = 'drive-quota';
+  } else if (/rateLimitExceeded|userRateLimitExceeded|RESOURCE_EXHAUSTED/i.test(reason)) {
+    code = 'drive-rate-limit';
+  } else if (status === 401 || /authError|UNAUTHENTICATED/i.test(reason)) {
+    code = 'drive-auth-expired';
+    clearDriveToken();
+  } else if (status === 404 || /notFound|fileNotFound/i.test(reason)) {
+    code = 'drive-not-found';
+  }
+  const message = code === 'drive-api'
+    ? 'O Google Drive recusou o pedido' + where + ' (erro ' + status +
+      (reason ? ', motivo: ' + reason : '') + '). Confira a internet e tente de novo; ' +
+      'se continuar, confira em Configurações → Testar o Drive agora.'
+    : driveErrorMessage({ code: code });
+  const e = driveError(code, message);
+  e.status = status;
+  e.reason = reason;
+  return e;
+}
+async function driveApiError(response, context) {
+  let body = null;
+  try { body = await response.clone().json(); } catch (e) { /* corpo vazio/texto */ }
+  return driveApiErrorFromBody(response.status, body, context);
 }
 function driveSafeFileName(name, fallback) {
   const clean = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().slice(0, 120);
@@ -5362,6 +5428,9 @@ async function getDriveAccessToken(options) {
   driveAuthPromise = (async () => {
     const provider = new firebase.auth.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
+    /* Se o Google já recusou por permissão, pede a tela de permissão
+     * de novo (a caixinha do Drive pode ter ficado desmarcada). */
+    if (driveForceConsent) provider.setCustomParameters({ prompt: 'consent' });
     /* Sem tempo limite, uma janela do Google em branco (pop-up ou
      * cookies bloqueados) deixava o app esperando para sempre, sem
      * dizer nada — foi o que aconteceu no "Fazer backup agora".
@@ -5379,6 +5448,7 @@ async function getDriveAccessToken(options) {
     const token = cred && cred.credential && cred.credential.accessToken;
     if (!token) throw driveError('drive-no-token', driveErrorMessage({ code: 'drive-no-token' }));
     driveAccessToken = token;
+    driveForceConsent = false;
     // Tokens do Google duram cerca de 1 hora; renovamos um pouco antes.
     driveTokenExpiresAt = Date.now() + 55 * 60 * 1000;
     try { localStorage.setItem(DRIVE_AUTH_KEY + state.user.uid, '1'); } catch (e) {}
@@ -5414,6 +5484,13 @@ async function driveFetch(url, options, fetchOptions) {
   }
   return response;
 }
+/* Procura (ou cria) a pasta "Caderno Verde". Com a permissão limitada
+ * (drive.file) o app só enxerga o que ele mesmo criou. Se procurar
+ * falhar, NÃO derruba tudo: tenta criar a pasta direto e, se nem isso
+ * der, devolve '' para o envio ir para a raiz do Drive — o erro final,
+ * se o envio também falhar, vem traduzido do corpo da resposta.
+ * O problema da pasta fica em driveFolderWarning para as
+ * configurações mostrarem o estado real. */
 async function ensureDriveFolder(options) {
   const opts = options || {};
   if (driveFolderId) return driveFolderId;
@@ -5425,18 +5502,38 @@ async function ensureDriveFolder(options) {
   }
   if (driveFolderPromise) return driveFolderPromise;
   driveFolderPromise = (async () => {
+    driveFolderWarning = null;
+    const remember = (folder) => {
+      driveFolderId = folder.id;
+      try { localStorage.setItem(DRIVE_FOLDER_KEY + state.user.uid, driveFolderId); } catch (e) {}
+      return driveFolderId;
+    };
     const query = "name = '" + DRIVE_FOLDER_NAME + "' and " +
       "mimeType = 'application/vnd.google-apps.folder' and trashed = false";
     const listUrl = 'https://www.googleapis.com/drive/v3/files?' +
       'q=' + encodeURIComponent(query) + '&spaces=drive&pageSize=10&fields=' +
       encodeURIComponent('files(id,name,createdTime)');
-    const listResponse = await driveFetch(listUrl, { method: 'GET' }, opts);
-    if (!listResponse.ok) {
-      throw driveError('drive-folder', 'Não foi possível procurar a pasta do Caderno Verde no Drive (' + listResponse.status + ').');
+    try {
+      const listResponse = await driveFetch(listUrl, { method: 'GET' }, opts);
+      if (listResponse.ok) {
+        const list = await listResponse.json().catch(() => null);
+        const folder = list && Array.isArray(list.files) ? list.files[0] : null;
+        if (folder && folder.id) return remember(folder);
+      } else {
+        driveFolderWarning = await driveApiError(listResponse, 'procurando a pasta');
+      }
+    } catch (e) {
+      driveFolderWarning = normalizeDriveError(e);
+      /* Sem login/sem internet/permissão recusada na janela: criar a
+       * pasta bateria no mesmo muro e abriria outra janela. Devolve
+       * '' e quem chamou decide (o envio falha com o mesmo motivo). */
+      if (['drive-login', 'drive-offline', 'drive-declined',
+           'drive-popup-blocked', 'drive-popup-timeout'].includes(driveFolderWarning.code)) {
+        return '';
+      }
     }
-    const list = await listResponse.json();
-    let folder = list && Array.isArray(list.files) ? list.files[0] : null;
-    if (!folder) {
+    /* Não achou (ou procurar falhou): tenta criar a pasta direto. */
+    try {
       const createResponse = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=UTF-8' },
@@ -5446,14 +5543,21 @@ async function ensureDriveFolder(options) {
           appProperties: { cadernoVerde: 'arquivos' }
         })
       }, opts);
-      if (!createResponse.ok) {
-        throw driveError('drive-folder', 'Não foi possível criar a pasta “Caderno Verde” no Drive (' + createResponse.status + ').');
+      if (createResponse.ok) {
+        const folder = await createResponse.json().catch(() => null);
+        if (folder && folder.id) return remember(folder);
+      } else if (!driveFolderWarning) {
+        driveFolderWarning = await driveApiError(createResponse, 'criando a pasta');
+      } else {
+        /* Guarda o motivo mais claro dos dois (API desligada/permissão
+         * explicam mais que um 403 genérico da procura). */
+        const createError = await driveApiError(createResponse, 'criando a pasta');
+        if (createError.code !== 'drive-api') driveFolderWarning = createError;
       }
-      folder = await createResponse.json();
+    } catch (e) {
+      if (!driveFolderWarning) driveFolderWarning = normalizeDriveError(e);
     }
-    driveFolderId = folder.id;
-    try { localStorage.setItem(DRIVE_FOLDER_KEY + state.user.uid, driveFolderId); } catch (e) {}
-    return driveFolderId;
+    return ''; // sem pasta: o envio vai para a raiz do Drive
   })();
   try {
     return await driveFolderPromise;
@@ -5461,8 +5565,60 @@ async function ensureDriveFolder(options) {
     driveFolderPromise = null;
   }
 }
+/* Teste real do Drive para as configurações: permissão, pasta e uma
+ * listagem mínima dos arquivos do app. Devolve o estado em português
+ * simples — nunca um "conectado" que não foi conferido. */
+async function testDriveConnection() {
+  if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
+    return { ok: false, message: 'Não conectado: entre com o Google primeiro. ' +
+      'No modo local os arquivos pequenos ficam dentro das próprias notas.' };
+  }
+  try {
+    await getDriveAccessToken({ explain: false });
+  } catch (e) {
+    return { ok: false, message: 'Não conectado. ' + driveErrorMessage(e) };
+  }
+  let folderId = await ensureDriveFolder({ explain: false });
+  if (folderId) {
+    /* A pasta guardada pode ter sido apagada no Drive: confere. */
+    try {
+      const check = await driveFetch('https://www.googleapis.com/drive/v3/files/' +
+        encodeURIComponent(folderId) + '?fields=id,trashed',
+        { method: 'GET' }, { explain: false });
+      const meta = check.ok ? await check.json().catch(() => null) : null;
+      if (!check.ok || (meta && meta.trashed)) {
+        forgetDriveFolder();
+        folderId = await ensureDriveFolder({ explain: false });
+      }
+    } catch (e) { /* a listagem abaixo mostra o estado real */ }
+  }
+  const q = "appProperties has { key='cadernoVerde' and value='1' } and trashed = false";
+  const url = 'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(q) +
+    '&spaces=drive&pageSize=1&fields=' + encodeURIComponent('files(id)');
+  let listError = null;
+  try {
+    const res = await driveFetch(url, { method: 'GET' }, { explain: false });
+    if (!res.ok) listError = await driveApiError(res, 'conferindo os arquivos');
+  } catch (e) {
+    listError = normalizeDriveError(e);
+  }
+  if (listError) {
+    return { ok: false, message: 'Permissão do Google OK, mas o Drive recusou a conferência. ' +
+      driveErrorMessage(listError) };
+  }
+  if (folderId) {
+    return { ok: true, message: '✅ Conectado de verdade: permissão aceita e pasta ' +
+      '“Caderno Verde” pronta no seu Drive. Backup e anexos grandes vão para lá.' };
+  }
+  return { ok: true, message: '✅ Conectado: permissão aceita e o Drive responde. ' +
+    'A pasta “Caderno Verde” não foi encontrada nem criada' +
+    (driveFolderWarning ? ' (' + driveErrorMessage(driveFolderWarning) + ')' : '') +
+    ', então os arquivos vão para a raiz do seu Drive por enquanto — ' +
+    'o backup e os anexos funcionam do mesmo jeito.' };
+}
 function forgetDriveFolder() {
   driveFolderId = '';
+  driveFolderWarning = null;
   if (state.user && state.user.uid) {
     try { localStorage.removeItem(DRIVE_FOLDER_KEY + state.user.uid); } catch (e) {}
   }
@@ -5542,25 +5698,26 @@ async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress, opt
           'X-Upload-Content-Type': type,
           'X-Upload-Content-Length': String(blob.size)
         },
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({
           name: name,
           mimeType: type,
-          parents: [folderId],
           appProperties: { cadernoVerde: '1', kind: String(kind || 'arquivo') }
-        })
+        }, folderId ? { parents: [folderId] } : {}))
       }, { explain: driveOpts.explain });
     return response;
   };
   let startResponse = await startUpload();
-  if (startResponse.status === 404) {
+  if (startResponse.status === 404 && folderId) {
     // A pasta guardada pode ter sido apagada no Drive: procura/cria outra.
     forgetDriveFolder();
     folderId = await ensureDriveFolder(driveOpts);
     startResponse = await startUpload();
   }
   if (!startResponse.ok) {
-    throw driveError('drive-upload-start',
-      'O Google Drive recusou o envio (' + startResponse.status + '). Confira o espaço livre e tente de novo.');
+    /* O motivo real vem no corpo (API não ativada, permissão, Drive
+     * cheio): traduz em vez de mostrar só o número do erro. Se a
+     * pasta também tinha falhado pelo mesmo motivo, é esse o recado. */
+    throw await driveApiError(startResponse, 'enviando o arquivo');
   }
   const sessionUrl = startResponse.headers.get('Location');
   if (!sessionUrl) throw driveError('drive-upload-start', 'O Google Drive não abriu o envio do arquivo.');
@@ -5577,11 +5734,10 @@ async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress, opt
       if (xhr.status >= 200 && xhr.status < 300) {
         try { resolve(JSON.parse(xhr.responseText || '{}')); }
         catch (e) { reject(driveError('drive-upload', 'O Drive respondeu de um jeito inesperado ao guardar o arquivo.')); }
-      } else if (xhr.status === 401 || xhr.status === 403) {
-        clearDriveToken();
-        reject(driveError('drive-auth-expired', 'A permissão do Drive venceu. Reconecte e tente de novo.'));
       } else {
-        reject(driveError('drive-upload', 'Não foi possível guardar o arquivo no Drive (' + xhr.status + ').'));
+        let body = null;
+        try { body = JSON.parse(xhr.responseText || 'null'); } catch (e) {}
+        reject(driveApiErrorFromBody(xhr.status, body, 'enviando o arquivo'));
       }
     };
     xhr.onerror = () => reject(driveError('drive-offline', 'A conexão caiu durante o envio para o Drive.'));
@@ -5646,7 +5802,7 @@ async function downloadDriveBlob(id, options) {
     throw driveError('drive-not-found', 'Este arquivo não foi encontrado na pasta “Caderno Verde” do seu Drive.');
   }
   if (!response.ok) {
-    throw driveError('drive-download', 'Não foi possível baixar o arquivo do Drive (' + response.status + ').');
+    throw await driveApiError(response, 'abrindo o arquivo');
   }
   return response.blob();
 }
@@ -8360,32 +8516,44 @@ appendSettingsExtras = function (wrap) {
     'Remover um anexo da nota <strong>não apaga</strong> o arquivo do Drive. ' +
     'Se você recusar a permissão ou estiver sem internet, arquivo pequeno fica dentro da própria nota, com aviso; ' +
     'arquivo grande não é inserido até dar para guardar no Drive.</p>' +
-    '<p class="muted">Situação: ' + esc(driveStatus) + '</p>' +
+    '<p class="muted drive-settings-status">Situação: ' + esc(driveStatus) + '</p>' +
     '<p class="muted">Arquivos antigos ainda dentro das notas: <strong>' + embedded.files + '</strong>' +
     (embedded.files ? ' (cerca de ' + esc(fmtBytes(embedded.bytes)) + ' em ' + embedded.notes + ' nota(s))' : '') +
     '. Notas com senha não entram na mudança automática. A senha da nota protege o texto e a referência; ' +
     'o arquivo em si continua privado na sua conta do Drive, mas não é criptografado pela senha da nota.</p>';
+  const driveStatusEl = files.querySelector('.drive-settings-status');
+  const showDriveTestResult = (result) => {
+    if (driveStatusEl) driveStatusEl.textContent = 'Situação: ' + result.message;
+    toast((result.ok ? '' : '⚠️ ') + result.message, null, null, result.ok ? 9000 : 16000);
+  };
   const connectDriveBtn = document.createElement('button');
   connectDriveBtn.type = 'button'; connectDriveBtn.className = 'btn-primary';
   connectDriveBtn.textContent = driveTokenValid() ? '☁️ Drive conectado (conferir pasta)' : '☁️ Conectar ao meu Google Drive';
   connectDriveBtn.addEventListener('click', async () => {
-    const original = connectDriveBtn.textContent;
     connectDriveBtn.disabled = true;
     connectDriveBtn.textContent = driveTokenValid()
       ? '☁️ Conferindo a pasta no Drive…'
       : '☁️ Abrindo a janela do Google…';
-    try {
-      await getDriveAccessToken({ explain: false });
-      await ensureDriveFolder();
-      connectDriveBtn.textContent = '☁️ Drive conectado (conferir pasta)';
-      toast('✅ Google Drive conectado. A pasta “Caderno Verde” está pronta.', null, null, 8000);
-      hydrateDriveFiles($('#note-editor'), { interactive: true });
-    } catch (e) {
-      connectDriveBtn.textContent = original;
-      toast('⚠️ Não conectou ao Drive. ' + driveErrorMessage(e), null, null, 14000);
-    } finally {
-      connectDriveBtn.disabled = false;
-    }
+    if (driveStatusEl) driveStatusEl.textContent = 'Situação: conferindo com o Google Drive…';
+    const result = await testDriveConnection();
+    showDriveTestResult(result);
+    connectDriveBtn.textContent = result.ok
+      ? '☁️ Drive conectado (conferir pasta)'
+      : '☁️ Conectar ao meu Google Drive';
+    connectDriveBtn.disabled = false;
+    if (result.ok) hydrateDriveFiles($('#note-editor'), { interactive: true });
+  });
+  const testDriveBtn = document.createElement('button');
+  testDriveBtn.type = 'button'; testDriveBtn.className = 'btn-ghost';
+  testDriveBtn.textContent = '🩺 Testar o Drive agora';
+  testDriveBtn.addEventListener('click', async () => {
+    testDriveBtn.disabled = true;
+    testDriveBtn.textContent = '🩺 Testando o Drive…';
+    if (driveStatusEl) driveStatusEl.textContent = 'Situação: testando a permissão e a pasta no Google Drive…';
+    const result = await testDriveConnection();
+    showDriveTestResult(result);
+    testDriveBtn.textContent = '🩺 Testar o Drive agora';
+    testDriveBtn.disabled = false;
   });
   const migrateBtn = document.createElement('button');
   migrateBtn.type = 'button'; migrateBtn.className = 'btn-ghost';
@@ -8406,6 +8574,7 @@ appendSettingsExtras = function (wrap) {
     hydrateDriveFiles($('#note-editor'));
   });
   files.appendChild(connectDriveBtn);
+  files.appendChild(testDriveBtn);
   files.appendChild(migrateBtn);
   files.appendChild(clearCacheBtn);
   wrap.appendChild(files);
@@ -8825,7 +8994,7 @@ async function listDriveBackups() {
     '&spaces=drive&pageSize=50&orderBy=' + encodeURIComponent('createdTime desc') +
     '&fields=' + encodeURIComponent('files(id,name,createdTime,size)');
   const res = await driveFetch(url, { method: 'GET' }, { explain: false });
-  if (!res.ok) throw new Error('Drive list ' + res.status);
+  if (!res.ok) throw await driveApiError(res, 'listando os backups');
   const data = await res.json();
   return Array.isArray(data.files) ? data.files : [];
 }
@@ -10207,8 +10376,9 @@ async function openDriveHealthModal() {
     const url = 'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(q) +
       '&spaces=drive&pageSize=1000&fields=' +
       encodeURIComponent('files(id,name,size,mimeType,createdTime,appProperties)');
+    const folderId = await ensureDriveFolder({ explain: false });
     const res = await driveFetch(url, { method: 'GET' }, {});
-    if (!res.ok) throw new Error('Drive ' + res.status);
+    if (!res.ok) throw await driveApiError(res, 'conferindo os arquivos');
     const data = await res.json();
     const files = Array.isArray(data.files) ? data.files : [];
     const totalBytes = files.reduce((sum, f) => sum + (parseInt(f.size, 10) || 0), 0);
@@ -10222,6 +10392,11 @@ async function openDriveHealthModal() {
     const fileIds = new Set(files.map((f) => f.id));
     const missing = refs.filter((r) => !fileIds.has(r.id));
     wrap.innerHTML =
+      '<p>' + (folderId
+        ? '✅ Conectado, com a pasta “Caderno Verde” pronta no seu Drive.'
+        : '✅ Conectado. A pasta “Caderno Verde” não foi encontrada nem criada' +
+          (driveFolderWarning ? ' (' + esc(driveErrorMessage(driveFolderWarning)) + ')' : '') +
+          '; os arquivos vão para a raiz do seu Drive por enquanto.') + '</p>' +
       '<p>📁 <strong>' + files.length + ' arquivo(s)</strong> criados pelo Caderno Verde, ' +
       'ocupando <strong>' + esc(fmtBytes(totalBytes)) + '</strong> dos seus 15 GB gratuitos.</p>' +
       '<p class="muted">' + Object.keys(byKind).map((k) =>
@@ -10232,6 +10407,11 @@ async function openDriveHealthModal() {
       wrap.innerHTML += '<p>✅ Todas as referências das notas encontram o arquivo no Drive.</p>';
     }
     appendDriveOrphanCleanup(wrap, files, refs);
+    const testAgainBtn = document.createElement('button');
+    testAgainBtn.type = 'button'; testAgainBtn.className = 'btn-ghost';
+    testAgainBtn.textContent = '🩺 Testar o Drive agora';
+    testAgainBtn.addEventListener('click', () => { closeModal(); openDriveHealthModal(); });
+    wrap.appendChild(testAgainBtn);
     if (!missing.length) return;
     const h = document.createElement('h3');
     h.textContent = '⚠️ ' + missing.length + ' referência(s) sem arquivo no Drive';
@@ -10275,8 +10455,13 @@ async function openDriveHealthModal() {
       wrap.appendChild(box);
     });
   } catch (e) {
-    wrap.innerHTML = '<p>Não foi possível conferir agora. Confira a internet, conecte ao Drive ' +
-      'nas configurações e tente de novo.</p>';
+    wrap.innerHTML = '<p>⚠️ Não foi possível conferir o Drive agora.</p>' +
+      '<p class="muted">' + esc(driveErrorMessage(e)) + '</p>';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button'; retryBtn.className = 'btn-primary';
+    retryBtn.textContent = '🩺 Testar o Drive agora';
+    retryBtn.addEventListener('click', () => { closeModal(); openDriveHealthModal(); });
+    wrap.appendChild(retryBtn);
   }
 }
 
