@@ -460,9 +460,13 @@ function updateSyncStatus() {
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return; // file:// não suporta SW
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service Worker não registrado:', e));
-  });
+  /* Registra já (sem esperar o load) e sem cache HTTP do sw.js:
+   * antes o registro só acontecia no load e o vigia de atualização
+   * perguntava antes de existir registro, desistia, e a versão nova
+   * nunca era anunciada — o aparelho ficava preso na versão antiga. */
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => reg.update().catch(() => {}))
+    .catch((e) => console.warn('Service Worker não registrado:', e));
 }
 
 /* ---------------- auth ---------------- */
@@ -1692,8 +1696,9 @@ async function saveOpenNote() {
       setSaveStatus('error');
       renderSidebar(); renderList();
       toast('⚠️ Esta nota ficou grande demais para a nuvem (' + Math.round(approxBytes / 1024) +
-        ' KB; o limite é cerca de 1 MB por nota). Ela continua visível só neste aparelho, ' +
-        'com a marca “só neste aparelho”. Divida em partes ou mova fotos/áudios para o seu Google Drive.',
+        ' KB; o limite é cerca de 1 MB por nota). Arquivo guardado dentro da nota ocupa espaço nela; ' +
+        'no seu Google Drive ele não pesa. Ela continua visível só neste aparelho, com a marca ' +
+        '“só neste aparelho”. Mova os arquivos para o Drive nas configurações ou divida em partes.',
         'Dividir em partes', () => splitNoteIntoParts(patch.id), 20000);
       return;
     }
@@ -2471,10 +2476,14 @@ async function toggleAudioRecording(btn) {
       };
       captureDriveEditorRange();
       const ext = (mediaRecorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
-      const ref = await tryStoreDriveFile(blob, 'audio-' + Date.now() + '.' + ext,
+      const stored = await storeFilePreferDrive(blob, 'audio-' + Date.now() + '.' + ext,
         blob.type || mediaRecorder.mimeType, 'audio', 'Guardando áudio no seu Drive…');
-      if (ref) {
-        insertHtmlInEditor(driveMediaHtml(ref, 'audio', 'Áudio gravado').replace(/<p><\/p>$/, '') +
+      if (stored.cancelled) {
+        toast('Áudio não inserido. A gravação foi descartada — grave de novo quando quiser.');
+        return;
+      }
+      if (stored.ref) {
+        insertHtmlInEditor(driveMediaHtml(stored.ref, 'audio', 'Áudio gravado').replace(/<p><\/p>$/, '') +
           transcriptHtml + '<p></p>');
         hydrateDriveFiles($('#note-editor'));
         toast(transcriptHtml
@@ -2482,14 +2491,8 @@ async function toggleAudioRecording(btn) {
           : 'Áudio guardado no seu Google Drive e inserido na nota.');
         return;
       }
-      // Sem Drive, o áudio vai embutido: acima de ~600 KB não cabe na nota.
-      if (state.mode === 'cloud' && blob.size > 600 * 1024) {
-        toast('⚠️ Este áudio é grande demais para ficar dentro da nota na nuvem.' + driveFallbackNote() +
-          ' ele não foi inserido. Conecte ao Google Drive ou grave trechos mais curtos.');
-        return;
-      }
       const reader = new FileReader();
-      reader.onload = () => { insertAudio(reader.result); toast(driveFallbackNote() + ' o áudio pequeno ficou dentro da própria nota.'); };
+      reader.onload = () => { insertAudio(reader.result); embeddedInsertToast('O áudio'); };
       reader.readAsDataURL(blob);
     };
     // Transcrição ao mesmo tempo, onde o navegador reconhece voz.
@@ -3370,16 +3373,37 @@ function sanitizeHtml(html) {
 function insertImageHtml(src) {
   insertHtmlInEditor('<p><img src="' + src + '" alt=""></p><p></p>');
 }
-function insertImageDataUrl(dataUrl) {
-  // Sem Google Drive disponível, a imagem vai embutida na nota: se for
-  // grande demais para a nuvem, bloqueia com explicação (nunca em silêncio).
-  if (state.mode === 'cloud' && dataUrl.length > 800000) {
-    toast('⚠️ Esta imagem é grande demais para ficar dentro da nota na nuvem.' + driveFallbackNote() +
-      ' ela não foi inserida. Conecte ao Google Drive ou use uma imagem menor.');
-    return;
+async function insertImageDataUrl(dataUrl, options) {
+  const opts = options || {};
+  /* Sem Drive, a imagem vai embutida (base64): se for grande ou a
+   * nota estiver perto do limite, pergunta antes mostrando o
+   * tamanho final — nunca embute em silêncio. */
+  if (!opts.alreadyDecided && state.mode === 'cloud') {
+    const approxFileBytes = Math.round(dataUrl.length * 0.75);
+    if (embedNeedsWarning(approxFileBytes, currentOpenNoteBytes())) {
+      const choice = await chooseEmbedOrDrive({
+        name: opts.name || 'Imagem', fileSize: approxFileBytes,
+        currentBytes: currentOpenNoteBytes(), driveError: lastDriveError
+      });
+      if (choice === 'cancel') { toast('Imagem não inserida.'); return; }
+      if (choice === 'drive') {
+        try {
+          const blob = dataUrlToBlob(dataUrl);
+          const ref = await tryStoreDriveFile(blob, opts.fileName || ('foto-' + Date.now() + '.jpg'),
+            blob.type || 'image/jpeg', 'imagem', 'Guardando foto no seu Drive…', { explain: false });
+          if (ref) {
+            insertDriveMedia(ref, 'imagem', 'Foto');
+            toast('Foto guardada no seu Google Drive e inserida na nota.');
+            return;
+          }
+        } catch (e) { /* cai para o aviso abaixo */ }
+        toast('⚠️ Não deu para guardar a foto no Drive agora, então ela não foi inserida. Tente de novo conectado à internet.');
+        return;
+      }
+    }
   }
   insertImageHtml(dataUrl);
-  if (dataUrl.length > 500000) toast('Imagem grande embutida na nota: ela ocupa boa parte do limite da nuvem.');
+  embeddedInsertToast('A imagem');
 }
 function insertImageFile(file) {
   const reader = new FileReader();
@@ -3393,14 +3417,15 @@ function insertImageFile(file) {
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
       captureDriveEditorRange();
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
-      const ref = await tryStoreDriveFile(blob, 'foto-' + Date.now() + '.jpg', 'image/jpeg', 'imagem',
+      const stored = await storeFilePreferDrive(blob, 'foto-' + Date.now() + '.jpg', 'image/jpeg', 'imagem',
         'Guardando foto no seu Drive…');
-      if (ref) {
-        insertDriveMedia(ref, 'imagem', 'Foto');
+      if (stored.cancelled) { toast('Foto não inserida.'); return; }
+      if (stored.ref) {
+        insertDriveMedia(stored.ref, 'imagem', 'Foto');
         toast('Foto guardada no seu Google Drive e inserida na nota.');
         return;
       }
-      insertImageDataUrl(canvas.toDataURL('image/jpeg', 0.82));
+      insertImageDataUrl(canvas.toDataURL('image/jpeg', 0.82), { alreadyDecided: true });
     };
     img.src = reader.result;
   };
@@ -5442,11 +5467,12 @@ async function clearDriveCaches() {
     try { await caches.delete(DRIVE_CACHE_NAME); } catch (e) {}
   }
 }
-async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress) {
+async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress, options) {
   if (!blob) throw driveError('drive-empty', 'Arquivo vazio.');
   const name = driveSafeFileName(fileName, 'arquivo');
   const type = mimeType || blob.type || 'application/octet-stream';
-  let folderId = await ensureDriveFolder();
+  const driveOpts = options || {};
+  let folderId = await ensureDriveFolder(driveOpts);
   const startUpload = async () => {
     const response = await driveFetch(
       'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType',
@@ -5463,14 +5489,14 @@ async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress) {
           parents: [folderId],
           appProperties: { cadernoVerde: '1', kind: String(kind || 'arquivo') }
         })
-      });
+      }, { explain: driveOpts.explain });
     return response;
   };
   let startResponse = await startUpload();
   if (startResponse.status === 404) {
     // A pasta guardada pode ter sido apagada no Drive: procura/cria outra.
     forgetDriveFolder();
-    folderId = await ensureDriveFolder();
+    folderId = await ensureDriveFolder(driveOpts);
     startResponse = await startUpload();
   }
   if (!startResponse.ok) {
@@ -5519,7 +5545,7 @@ async function uploadBlobToDrive(blob, fileName, mimeType, kind, onProgress) {
 /* Tenta guardar no Drive; devolve null quando não der, para quem chamou
  * usar a reserva embutida. Nunca esconde o motivo: guarda em lastDriveError. */
 let lastDriveError = null;
-async function tryStoreDriveFile(blob, fileName, mimeType, kind, label) {
+async function tryStoreDriveFile(blob, fileName, mimeType, kind, label, options) {
   lastDriveError = null;
   if (state.mode !== 'cloud' || !auth || !auth.currentUser) {
     lastDriveError = driveError('drive-login', 'Entre com o Google para guardar arquivos no seu Drive.');
@@ -5530,7 +5556,7 @@ async function tryStoreDriveFile(blob, fileName, mimeType, kind, label) {
     showDriveProgress(shownLabel, 0);
     const ref = await uploadBlobToDrive(blob, fileName, mimeType, kind, (pct) => {
       showDriveProgress(shownLabel, pct);
-    });
+    }, options);
     showDriveProgress('Guardado no seu Google Drive ✓', 100);
     return ref;
   } catch (e) {
@@ -5669,11 +5695,13 @@ async function hydrateDriveFiles(root, options) {
     'img[data-drive-id], audio[data-drive-id], video[data-drive-id], .attachment'));
   await Promise.all(elements.map(async (el) => {
     const ref = driveElementRef(el);
-    if (!ref.id) return;
     if (el.classList.contains('attachment')) {
+      /* Decora Drive E embutido: bloco não editável, dica "Toque
+       * para abrir" e botão Remover também no anexo antigo. */
       decorateDriveAttachment(el, root);
       return;
     }
+    if (!ref.id) return;
     if (el.dataset.driveLoaded === '1' && /^blob:/.test(el.getAttribute('src') || '')) {
       clearDriveStatus(el);
       return;
@@ -5844,6 +5872,132 @@ function fmtBytes(bytes) {
   if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
   return (bytes / 1024 / 1024).toFixed(1).replace('.', ',') + ' MB';
 }
+/* ---------- tamanho honesto antes de embutir arquivo na nota ----------
+ * Arquivo embutido vira texto base64 dentro da nota: ocupa ~33% a
+ * mais que o arquivo e conta no limite de ~1 MB por nota da nuvem.
+ * No Google Drive ele NÃO pesa na nota (a nota guarda só a
+ * referência). Antes, um PDF de 400 KB caía embutido sem aviso,
+ * somava com o que a nota já tinha, estourava o limite e a nota
+ * era dividida cortando os anexos. Agora: acima de 100 KB (ou se a
+ * nota passar de 80% do limite), a pessoa escolhe ANTES, vendo o
+ * tamanho final estimado — conectar o Drive é o caminho principal. */
+const EMBED_WARN_FILE_BYTES = 100 * 1024;
+function embeddedBytesFor(fileSize) {
+  /* base64: 4 caracteres para cada 3 bytes, mais o cabeçalho data:. */
+  return Math.ceil(Math.max(0, fileSize || 0) / 3) * 4 + 120;
+}
+function estimateEmbeddedNoteBytes(currentBytes, fileSize) {
+  return Math.max(0, currentBytes || 0) + embeddedBytesFor(fileSize);
+}
+function embedNeedsWarning(fileSize, currentBytes) {
+  if (state.mode !== 'cloud') return false;
+  return fileSize > EMBED_WARN_FILE_BYTES ||
+    estimateEmbeddedNoteBytes(currentBytes, fileSize) > NOTE_CLOUD_LIMIT_BYTES * 0.8;
+}
+function currentOpenNoteBytes() {
+  const n = currentNote();
+  const ed = $('#note-editor');
+  if (!n) return 0;
+  const html = ed && state.openNoteId === n.id ? cleanEditorHtml(ed) : (n.contentHtml || '');
+  return noteByteSize({ ...n, contentHtml: html, contentText: plainTextOf(html) });
+}
+function chooseEmbedOrDrive(info) {
+  return new Promise((resolve) => {
+    const current = info.currentBytes || 0;
+    const embedded = embeddedBytesFor(info.fileSize);
+    const finalBytes = estimateEmbeddedNoteBytes(current, info.fileSize);
+    const overLimit = finalBytes > NOTE_CLOUD_LIMIT_BYTES;
+    const canDrive = state.mode === 'cloud' && !!(auth && auth.currentUser);
+    const wrap = document.createElement('div');
+    const lines = [
+      '📎 <strong>' + esc(info.name || 'Arquivo') + '</strong> tem <strong>' +
+        esc(fmtBytes(info.fileSize)) + '</strong>.',
+      'Guardado <strong>dentro da nota</strong>, ele vira texto e ocupa cerca de <strong>' +
+        esc(fmtBytes(embedded)) + '</strong> (um terço a mais que o arquivo). ' +
+        'A nota ficaria com cerca de <strong>' + esc(fmtBytes(finalBytes)) + '</strong> — ' +
+        'o limite para sincronizar é de cerca de 1 MB por nota' +
+        (overLimit
+          ? ', então ela <strong>não sincronizaria</strong> e ficaria só neste aparelho.'
+          : '.'),
+      'No seu <strong>Google Drive</strong> o arquivo não pesa na nota: ela guarda só a referência, ' +
+        'continua sincronizando e o arquivo fica privado na pasta “Caderno Verde”.'
+    ];
+    if (info.driveError) {
+      lines.push('⚠️ Não deu para guardar no Drive agora' +
+        (info.driveError.message ? ': ' + esc(info.driveError.message) : '.') +
+        ' Você pode tentar de novo ou guardar dentro da nota mesmo assim.');
+    } else if (!canDrive) {
+      lines.push('Para usar o Drive, entre com o Google primeiro. Sem isso, o arquivo só pode ficar dentro da nota.');
+    }
+    wrap.innerHTML = lines.map((l) => '<p>' + l + '</p>').join('');
+    const row = document.createElement('div');
+    row.className = 'app-dialog-actions';
+    let done = false;
+    const finish = (value) => { if (!done) { done = true; closeModal(); resolve(value); } };
+    const mk = (label, cls, value) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = cls + ' app-dialog-btn'; b.textContent = label;
+      b.addEventListener('click', () => finish(value));
+      row.appendChild(b);
+      return b;
+    };
+    if (canDrive) mk('☁️ Conectar ao Drive e guardar lá', 'btn-primary', 'drive');
+    mk(overLimit
+      ? 'Guardar dentro da nota mesmo assim (fica só neste aparelho)'
+      : 'Guardar dentro da nota mesmo assim', overLimit ? 'btn-danger' : 'btn-ghost', 'embed');
+    mk('Cancelar', 'btn-ghost', 'cancel');
+    wrap.appendChild(row);
+    openModal('Onde guardar este arquivo?', wrap, true);
+    const check = setInterval(() => {
+      if (!done && $('#modal-overlay').classList.contains('hidden')) {
+        clearInterval(check);
+        done = true;
+        resolve('cancel'); // fechar sem escolher: nada é inserido
+      }
+      if (done) clearInterval(check);
+    }, 200);
+  });
+}
+/* Guarda preferindo o Drive, sem cair para embutido em silêncio.
+ * Devolve { ref } (foi para o Drive), { embed: true } (a pessoa
+ * escolheu embutir, ou é arquivo pequeno) ou { cancelled: true }. */
+async function storeFilePreferDrive(blob, fileName, mimeType, kind, label) {
+  const currentBytes = currentOpenNoteBytes();
+  const needsWarning = embedNeedsWarning(blob.size, currentBytes);
+  if (!needsWarning || driveTokenValid()) {
+    const ref = await tryStoreDriveFile(blob, fileName, mimeType, kind, label);
+    if (ref) return { ref: ref };
+    if (!needsWarning) return { embed: true };
+    /* Grande e o Drive falhou mesmo conectado: pergunta antes de embutir. */
+  }
+  let driveError = needsWarning && !driveTokenValid() ? null : lastDriveError;
+  for (;;) {
+    const choice = await chooseEmbedOrDrive({
+      name: fileName, fileSize: blob.size, currentBytes: currentBytes, driveError: driveError
+    });
+    if (choice === 'cancel') return { cancelled: true };
+    if (choice === 'embed') return { embed: true };
+    /* A pessoa já leu a explicação no diálogo: não repetir a pergunta
+     * genérica de conectar; o Google pede a permissão em seguida. */
+    const ref = await tryStoreDriveFile(blob, fileName, mimeType, kind, label, { explain: false });
+    if (ref) return { ref: ref };
+    driveError = lastDriveError;
+  }
+}
+function embeddedInsertToast(kindLabel) {
+  const finalBytes = currentOpenNoteBytes();
+  if (state.mode === 'cloud' && finalBytes > NOTE_CLOUD_LIMIT_BYTES) {
+    toast('⚠️ ' + kindLabel + ' ficou dentro da nota e ela passou do limite da nuvem (cerca de ' +
+      fmtBytes(finalBytes) + '): fica só neste aparelho até você mover os arquivos para o Drive ' +
+      'nas configurações ou dividir a nota.', null, null, 12000);
+  } else if (state.mode === 'cloud') {
+    toast(kindLabel + ' ficou dentro da própria nota (cerca de ' + fmtBytes(finalBytes) +
+      ' de 1 MB). No Drive ele não pesaria na nota.');
+  } else {
+    toast(kindLabel + ' ficou dentro da própria nota.');
+  }
+}
+
 /* Anexo de verdade (PDF, documento, planilha…): Google Drive ou, se
  * couber e o Drive não estiver disponível, embutido dentro da nota. */
 async function insertAttachmentFile(file) {
@@ -5851,8 +6005,10 @@ async function insertAttachmentFile(file) {
   if (file.size > 50 * 1024 * 1024) { toast('Arquivo muito grande (limite de 50 MB por anexo).'); return; }
   captureDriveEditorRange();
   const isVideo = /^video\//.test(file.type || '');
-  const ref = await tryStoreDriveFile(file, file.name, file.type, isVideo ? 'video' : 'anexo',
+  const stored = await storeFilePreferDrive(file, file.name, file.type, isVideo ? 'video' : 'anexo',
     isVideo ? 'Guardando vídeo no seu Drive…' : 'Guardando anexo no seu Drive…');
+  if (stored.cancelled) { toast('Anexo não inserido.'); return; }
+  const ref = stored.ref;
   if (ref && isVideo) {
     insertDriveMedia(ref, 'video', file.name);
     toast('🎬 Vídeo guardado no seu Google Drive e inserido na nota. Toque para assistir aqui mesmo.');
@@ -5864,19 +6020,15 @@ async function insertAttachmentFile(file) {
     toast('Anexo guardado no seu Google Drive e inserido na nota.');
     return;
   }
-  if (state.mode === 'cloud' && file.size > 500 * 1024) {
-    toast('⚠️ Este arquivo é grande demais para ficar dentro da nota.' + driveFallbackNote() +
-      ' ele não foi inserido. Conecte ao Google Drive ou use um arquivo menor.');
-    return;
-  }
   const reader = new FileReader();
   reader.onload = () => {
     insertHtmlInEditor(
       '<p class="attachment" contenteditable="false"><span>📎</span><a href="' + esc(reader.result) +
       '" class="attachment-open" download="' + esc(file.name) + '">' + esc(file.name) + '</a>' +
-      '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span></p><p></p>');
+      '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span>' +
+      '<span class="att-open-hint no-save">Toque para abrir</span></p><p></p>');
     hydrateDriveFiles($('#note-editor'));
-    toast(driveFallbackNote() + ' o anexo pequeno ficou dentro da própria nota.');
+    embeddedInsertToast('O anexo');
   };
   reader.readAsDataURL(file);
 }
@@ -6639,13 +6791,14 @@ function openDrawingModal() {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     closeModal();
     captureDriveEditorRange();
-    const ref = await tryStoreDriveFile(blob, 'desenho-' + Date.now() + '.png', 'image/png', 'desenho',
+    const stored = await storeFilePreferDrive(blob, 'desenho-' + Date.now() + '.png', 'image/png', 'desenho',
       'Guardando desenho no seu Drive…');
-    if (ref) {
-      insertDriveMedia(ref, 'imagem', 'Desenho', 'drawing');
+    if (stored.cancelled) { toast('Desenho não inserido.'); return; }
+    if (stored.ref) {
+      insertDriveMedia(stored.ref, 'imagem', 'Desenho', 'drawing');
       toast('Desenho guardado no seu Google Drive e inserido na nota.');
     } else {
-      insertImageDataUrl(canvas.toDataURL('image/png'));
+      insertImageDataUrl(canvas.toDataURL('image/png'), { alreadyDecided: true });
     }
   });
 }
@@ -8317,7 +8470,13 @@ function initExtras2() {
   window.addEventListener('scroll', hideTableTools, true);
   bindDragDropFiles();
   document.addEventListener('selectionchange', captureDriveEditorRange);
-  document.addEventListener('click', (e) => {
+  /* Intercepta o toque/clique em anexo na fase de CAPTURA, antes de
+   * qualquer outro manipulador e antes do comportamento padrão do
+   * link (baixar o arquivo). Vale para anexo do Drive, embutido,
+   * HTML antigo já salvo (link data: solto, sem classe nova), nota
+   * dividida, modo leitura e modo edição. Sem isso, o navegador
+   * caía no diálogo antigo de baixar e a prévia nunca abria. */
+  const interceptAttachmentClick = (e) => {
     if (!e.target.closest) return;
     const removeBtn = e.target.closest('.drive-remove-attachment');
     if (removeBtn) {
@@ -8328,16 +8487,23 @@ function initExtras2() {
       else if (holder) removeEmbeddedAttachment(holder);
       return;
     }
-    /* Tocar em qualquer parte do anexo abre — Drive ou embutido, modo
-     * leitura ou edição. Antes só o link do Drive tinha tratamento:
-     * o PDF embutido dentro do editor editável só posicionava o
-     * cursor e nada abria. */
-    const holder = e.target.closest('#note-editor .attachment');
-    if (holder) {
-      e.preventDefault();
-      openAttachmentElement(holder);
-    }
-  });
+    if (e.target.closest('#modal-overlay')) return;
+    const holder = e.target.closest('.attachment');
+    if (!holder && !e.target.closest('#note-editor, #slides-body')) return;
+    const link = e.target.closest('a');
+    const isDataLink = !!(link && /^data:/i.test(link.getAttribute('href') || ''));
+    const isDriveLink = !!(link && link.dataset && link.dataset.driveId);
+    const isAttachLink = !!(link && (link.classList.contains('attachment-open') ||
+      link.hasAttribute('download')));
+    if (!holder && !isDataLink && !isDriveLink && !isAttachLink) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openAttachmentElement(holder || link);
+  };
+  document.addEventListener('click', interceptAttachmentClick, true);
+  document.addEventListener('auxclick', (e) => {
+    if (e.button === 1) interceptAttachmentClick(e);
+  }, true);
   watchServiceWorkerUpdates();
   if (!reminderInterval) {
     reminderInterval = setInterval(checkRemindersNow, 30000);
@@ -8792,15 +8958,24 @@ function isPdfNameType(name, type) {
 function attachmentOpenAction(holder) {
   if (!holder) return { kind: 'none' };
   const ds = holder.dataset || {};
-  if (ds.driveId) {
-    return { kind: 'drive', id: ds.driveId, name: ds.driveName || 'arquivo',
-      type: ds.driveType || '', isPdf: isPdfNameType(ds.driveName, ds.driveType),
-      isVideo: /^video\//.test(ds.driveType || '') || ds.driveKind === 'video' };
+  const link = holder.tagName === 'A' ? holder
+    : (holder.querySelector ? holder.querySelector('a') : null);
+  const linkDs = (link && link.dataset) || {};
+  const driveId = ds.driveId || linkDs.driveId || '';
+  if (driveId) {
+    const name = ds.driveName || linkDs.driveName ||
+      (link && (link.getAttribute('download') || (link.textContent || '').trim())) || 'arquivo';
+    const type = ds.driveType || linkDs.driveType || '';
+    return { kind: 'drive', id: driveId, name: name, type: type,
+      isPdf: isPdfNameType(name, type),
+      isVideo: /^video\//.test(type || '') || ds.driveKind === 'video' || linkDs.driveKind === 'video' };
   }
-  const link = holder.querySelector ? holder.querySelector('a[href^="data:"]') : null;
-  if (link) {
-    const href = link.getAttribute('href') || '';
-    const name = link.getAttribute('download') || (link.textContent || '').trim() || 'anexo';
+  const dataLink = holder.tagName === 'A' && /^data:/i.test(holder.getAttribute('href') || '')
+    ? holder
+    : (holder.querySelector ? holder.querySelector('a[href^="data:"]') : null);
+  if (dataLink) {
+    const href = dataLink.getAttribute('href') || '';
+    const name = dataLink.getAttribute('download') || (dataLink.textContent || '').trim() || 'anexo';
     const mime = (href.match(/^data:([^;,]+)/) || [])[1] || '';
     return { kind: 'embedded', name: name, type: mime, href: href,
       isPdf: isPdfNameType(name, mime), isVideo: /^video\//.test(mime) };
@@ -8809,7 +8984,21 @@ function attachmentOpenAction(holder) {
 }
 function openAttachmentElement(holder) {
   const action = attachmentOpenAction(holder);
-  if (action.kind === 'drive') { openDriveAttachment(holder); return; }
+  if (action.kind === 'drive') {
+    /* Link solto antigo pode não ter os data-drive-* no bloco:
+     * monta um portador temporário com a referência completa. */
+    let el = holder;
+    if (!el.dataset || !el.dataset.driveId) {
+      el = document.createElement('p');
+      el.className = 'attachment';
+      el.dataset.driveId = action.id;
+      el.dataset.driveName = action.name;
+      el.dataset.driveType = action.type || '';
+      el.dataset.driveKind = action.isVideo ? 'video' : 'anexo';
+    }
+    openDriveAttachment(el);
+    return;
+  }
   if (action.kind === 'embedded') { openEmbeddedAttachment(holder, action); return; }
   toast('Este anexo não tem o arquivo guardado aqui para abrir. Se ele estava no Google Drive, conecte ao Drive e tente de novo.');
 }
@@ -10497,29 +10686,160 @@ function splitTextByBytes(text, maxBytes) {
       end = start + Math.max(1, Math.floor((end - start) * 0.9));
     }
     if (end < s.length) {
-      const cut = s.lastIndexOf('\n', end);
-      if (cut > start + maxBytes * 0.5) end = cut + 1;
+      /* Corta em fronteira natural (linha, frase ou espaço), nunca no
+       * meio de uma palavra se houver alternativa razoável. */
+      const windowStart = start + Math.floor(maxBytes * 0.5);
+      let cut = -1;
+      ['\n', '. ', ' '].forEach((sep) => {
+        if (cut !== -1) return;
+        const i = s.lastIndexOf(sep, end);
+        if (i > windowStart) cut = i + sep.length;
+      });
+      if (cut !== -1) end = cut;
     }
     parts.push(s.slice(start, end));
     start = end;
   }
   return parts.length ? parts : [''];
 }
+/* ---------- dividir nota grande SEM cortar bloco ----------
+ * A versão anterior, diante de um bloco maior que o limite (ex.: um
+ * parágrafo com vários anexos embutidos), dividia pelo TEXTO puro:
+ * o HTML do anexo era destruído e o nome do arquivo saía cortado no
+ * meio ("2023-", "07-07-0001 ("). Agora a divisão é por blocos:
+ * anexo, imagem, áudio, vídeo, tabela e link de arquivo são
+ * ATÔMICOS (ficam inteiros numa parte só, mesmo que sozinhos passem
+ * do limite — essa parte fica "só neste aparelho" com aviso), e o
+ * corte só acontece entre blocos/parágrafos. Funções puras de texto
+ * (sem DOM), testáveis fora do navegador. */
+const SPLIT_VOID_TAGS = { BR: 1, IMG: 1, INPUT: 1, HR: 1, META: 1, LINK: 1, SOURCE: 1, WBR: 1 };
+function splitTopLevelSegments(html) {
+  const s = String(html || '');
+  const segments = [];
+  const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
+  let depth = 0;
+  let segStart = 0;
+  let m;
+  while ((m = tagRe.exec(s)) !== null) {
+    if (m[1] === undefined) continue; // comentário
+    const tag = m[1].toUpperCase();
+    const isClose = m[0].charAt(1) === '/';
+    const selfClose = m[3] === '/' || SPLIT_VOID_TAGS[tag];
+    if (isClose) {
+      if (depth > 0) depth--;
+      if (depth === 0) {
+        segments.push(s.slice(segStart, tagRe.lastIndex));
+        segStart = tagRe.lastIndex;
+      }
+    } else if (selfClose) {
+      if (depth === 0) {
+        if (m.index > segStart) segments.push(s.slice(segStart, m.index));
+        segments.push(m[0]);
+        segStart = tagRe.lastIndex;
+      }
+    } else {
+      if (depth === 0 && m.index > segStart) {
+        segments.push(s.slice(segStart, m.index));
+        segStart = m.index;
+      }
+      depth++;
+    }
+  }
+  if (segStart < s.length) segments.push(s.slice(segStart));
+  return segments.filter((seg) => seg.trim() !== '');
+}
+function splitSegmentParts(segment) {
+  /* Devolve {tag, attrs, inner} se o segmento é um elemento único. */
+  const m = String(segment).match(/^<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)>([\s\S]*)<\/\1\s*>$/i);
+  if (!m) return null;
+  return { tag: m[1].toUpperCase(), attrs: m[2] || '', inner: m[3] };
+}
+function segmentIsAtomic(segment) {
+  const s = String(segment).trim();
+  const parts = splitSegmentParts(s);
+  if (!parts) {
+    /* Elemento solto (img, br) ou texto: atômico se é mídia/arquivo. */
+    return /^<(img|audio|video|table|figure|pre)\b/i.test(s) ||
+      /href="data:/i.test(s) || /src="data:/i.test(s) || /\bdata-drive-id=/i.test(s);
+  }
+  /* O próprio elemento é o anexo/mídia: inteiro, sem decompor. */
+  if (/class="[^"]*\battachment\b/i.test(parts.attrs)) return true;
+  if (/\bdata-drive-id=/i.test(parts.attrs)) return true;
+  if (['TABLE', 'AUDIO', 'VIDEO', 'IMG', 'FIGURE', 'PRE'].includes(parts.tag)) return true;
+  const children = splitTopLevelSegments(parts.inner);
+  if (children.length <= 1) {
+    return /href="data:/i.test(s) || /src="data:/i.test(s) ||
+      /<(table|audio|video|img|figure)\b/i.test(parts.inner);
+  }
+  /* Contêiner com vários filhos (parágrafo com texto + anexos, div,
+   * lista): decompõe nos filhos, cada anexo inteiro na sua parte. */
+  return false;
+}
+function htmlTextOf(segment) {
+  return String(segment)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+}
+function splitBlockIntoBlocks(segment, limit) {
+  const seg = String(segment).trim();
+  if (!seg) return [];
+  if (byteLengthOf(seg) <= limit) return [seg];
+  if (segmentIsAtomic(seg)) return [seg]; // inteiro, mesmo passando do limite
+  const parts = splitSegmentParts(seg);
+  if (!parts) {
+    /* Texto puro gigante: divide em parágrafos por fronteira natural. */
+    return splitTextByBytes(htmlTextOf(seg), Math.floor(limit * 0.8))
+      .map((chunk) => '<p>' + esc(chunk).replace(/\n/g, '<br>') + '</p>');
+  }
+  const children = splitTopLevelSegments(parts.inner);
+  const hasElementChild = children.some((c) => /^</.test(c.trim()));
+  if (!hasElementChild) {
+    /* Parágrafo/título/item só de texto: divide o texto e reembrulha
+     * cada pedaço na mesma marca, sem cortar palavra nem nome. */
+    const tag = parts.tag.toLowerCase();
+    const attrs = parts.attrs.replace(/\sid="[^"]*"/i, '');
+    return splitTextByBytes(htmlTextOf(parts.inner), Math.floor(limit * 0.8))
+      .map((chunk) => '<' + tag + attrs + '>' +
+        esc(chunk).replace(/\n/g, '<br>') + '</' + tag + '>');
+  }
+  /* Contêiner com filhos (ex.: parágrafo com texto + anexo + texto,
+   * lista, div): decompõe nos filhos; cada filho atômico fica
+   * inteiro, texto solto vira parágrafo, lista mantém a marca. */
+  const blocks = [];
+  children.forEach((child) => {
+    const c = child.trim();
+    if (!c) return;
+    if (!/^</.test(c)) {
+      splitTextByBytes(htmlTextOf(c), Math.floor(limit * 0.8)).forEach((chunk) => {
+        if (chunk.trim()) blocks.push('<p>' + esc(chunk).replace(/\n/g, '<br>') + '</p>');
+      });
+      return;
+    }
+    splitBlockIntoBlocks(c, limit).forEach((b) => {
+      if (parts.tag === 'UL' || parts.tag === 'OL') {
+        const tag = parts.tag.toLowerCase();
+        blocks.push('<' + tag + '>' + b + '</' + tag + '>');
+      } else if (/^<a\b/i.test(b) && (/href="data:/i.test(b) || /\bdownload=/i.test(b))) {
+        /* Link de arquivo solto (HTML antigo): vira bloco de anexo
+         * clicável, inteiro, sem mutilar nome nem endereço. */
+        blocks.push('<p class="attachment" contenteditable="false"><span>📎</span>' + b +
+          '<span class="att-open-hint no-save">Toque para abrir</span></p>');
+      } else {
+        blocks.push(b);
+      }
+    });
+  });
+  return blocks.length ? blocks : [seg];
+}
 function splitHtmlByBytes(html, maxBytes) {
   const limit = maxBytes || 700000;
-  const div = document.createElement('div');
-  div.innerHTML = html || '<p></p>';
   const blocks = [];
-  Array.from(div.childNodes).forEach((node) => {
-    const block = node.nodeType === 3
-      ? '<p>' + esc(node.textContent) + '</p>'
-      : (node.outerHTML || '');
-    if (!block.trim()) return;
-    if (byteLengthOf(block) <= limit) { blocks.push(block); return; }
-    // Bloco único gigante: divide pelo texto, em parágrafos.
-    splitTextByBytes(node.textContent || '', Math.floor(limit * 0.8)).forEach((chunk) => {
-      blocks.push('<p>' + esc(chunk).replace(/\n/g, '<br>') + '</p>');
-    });
+  splitTopLevelSegments(html || '<p></p>').forEach((segment) => {
+    splitBlockIntoBlocks(segment, limit).forEach((b) => blocks.push(b));
   });
   const parts = [];
   let current = '';
@@ -10592,8 +10912,9 @@ function markNoteLocalOnly(note, silent) {
   if (!silent && !localOnlyWarned.has(note.id)) {
     localOnlyWarned.add(note.id);
     toast('⚠️ “' + (note.title || 'Sem título') + '” é grande demais para a nuvem (limite de 1 MB por nota). ' +
-      'Ela fica visível só neste aparelho, com a marca “só neste aparelho” — não some ao recarregar. ' +
-      'Divida em partes para sincronizar.', 'Dividir em partes', () => splitNoteIntoParts(note.id), 20000);
+      'Arquivo dentro da nota pesa nela; no Google Drive, não. Ela fica visível só neste aparelho, ' +
+      'com a marca “só neste aparelho” — não some ao recarregar. Mova os arquivos para o Drive ' +
+      'nas configurações ou divida em partes.', 'Dividir em partes', () => splitNoteIntoParts(note.id), 20000);
   }
   return patch;
 }
@@ -10607,26 +10928,46 @@ async function splitNoteIntoParts(noteId) {
   const html = (state.openNoteId === n.id && $('#note-editor'))
     ? cleanEditorHtml($('#note-editor')) : (n.contentHtml || '');
   const parts = splitHtmlByBytes(html, 650000);
+  const partBytes = parts.map((partHtml) => noteByteSize({
+    title: n.title || '', contentHtml: partHtml, contentText: plainTextOf(partHtml), tags: n.tags || []
+  }));
+  const oversizeParts = partBytes.filter((b) => b > NOTE_CLOUD_LIMIT_BYTES).length;
   if (parts.length < 2) {
-    toast('Não deu para dividir esta nota em partes menores. Tire fotos/áudios embutidos ou exporte a nota.');
+    toast('Não deu para dividir: um único bloco (anexo, foto ou tabela) já passa do limite sozinho e ' +
+      'não pode ser cortado. Mova os arquivos embutidos para o seu Google Drive nas configurações ' +
+      '(lá eles não pesam na nota) ou exporte a nota.', null, null, 12000);
     return;
   }
   const ok = await appConfirm(
     'Dividir “' + (n.title || 'Sem título') + '” em ' + parts.length + ' notas menores? ' +
-    'As partes sincronizam na nuvem e a nota original vai para a lixeira (dá para desfazer por lá).',
+    'Nenhum anexo, foto ou tabela é cortado: cada um fica inteiro numa parte. ' +
+    (oversizeParts
+      ? oversizeParts + ' parte(s) continua(m) grande(s) demais para a nuvem e fica(m) só neste aparelho, com marca na lista. '
+      : 'As partes sincronizam na nuvem. ') +
+    'A nota original vai para a lixeira (dá para desfazer por lá, e juntar as partes depois).',
     { title: 'Dividir nota grande', okText: 'Dividir em ' + parts.length + ' partes' });
   if (!ok) return;
-  const created = parts.map((partHtml, i) => newNote({
-    title: ((n.title || 'Sem título') + ' (parte ' + (i + 1) + ' de ' + parts.length + ')').slice(0, 140),
-    notebookId: n.notebookId,
-    tags: [...(n.tags || [])],
-    contentHtml: partHtml,
-    contentText: plainTextOf(partHtml),
-    priority: n.priority, dueDate: n.dueDate
-  }));
+  const created = parts.map((partHtml, i) => {
+    const partLocalOnly = partBytes[i] > NOTE_CLOUD_LIMIT_BYTES;
+    const note = newNote({
+      title: ((n.title || 'Sem título') + ' (parte ' + (i + 1) + ' de ' + parts.length + ')').slice(0, 140),
+      notebookId: n.notebookId,
+      tags: [...(n.tags || [])],
+      contentHtml: partHtml,
+      contentText: plainTextOf(partHtml),
+      priority: n.priority, dueDate: n.dueDate,
+      localOnly: partLocalOnly, syncError: partLocalOnly ? 'grande-demais' : ''
+    });
+    if (partLocalOnly) registerLocalOnlyNote(note);
+    return note;
+  });
   saveNotePatch({ ...n, trashedAt: nowIso(), updatedAt: nowIso() });
   renderAll();
-  toast('Nota dividida em ' + created.length + ' partes que sincronizam. A original está na lixeira.');
+  toast(oversizeParts
+    ? 'Nota dividida em ' + created.length + ' partes, sem cortar nenhum anexo. ' + oversizeParts +
+      ' parte(s) ficou(aram) só neste aparelho por continuar(em) grande(s) demais. A original está na lixeira.'
+    : 'Nota dividida em ' + created.length + ' partes que sincronizam, sem cortar nenhum anexo. A original está na lixeira.',
+    null, null, 10000);
   if (created[0]) openNote(created[0].id);
 }
 /* Escolha quando uma importação traz nota acima do limite da nuvem. */
@@ -11856,11 +12197,17 @@ async function createCandidateNotes(candidates) {
       if (action === 'split' && !c.isLocked) {
         const parts = splitHtmlByBytes(c.contentHtml || '', 650000);
         parts.forEach((partHtml, i) => {
-          newNote({
+          const partLocalOnly = noteByteSize({
+            title: c.title || '', contentHtml: partHtml,
+            contentText: plainTextOf(partHtml), tags: c.tags || []
+          }) > NOTE_CLOUD_LIMIT_BYTES;
+          const note = newNote({
             ...c, id: uid(),
             title: ((c.title || 'Sem título') + ' (parte ' + (i + 1) + ' de ' + parts.length + ')').slice(0, 140),
-            contentHtml: partHtml, contentText: plainTextOf(partHtml)
+            contentHtml: partHtml, contentText: plainTextOf(partHtml),
+            localOnly: partLocalOnly, syncError: partLocalOnly ? 'grande-demais' : ''
           });
+          if (partLocalOnly) registerLocalOnlyNote(note);
           added++;
         });
       } else {
@@ -12008,7 +12355,13 @@ importFile = async function (file) {
 const SW_SNOOZE_KEY = 'caderno-verde-sw-update-snooze-v1';
 watchServiceWorkerUpdates = function () {
   if (!('serviceWorker' in navigator)) return;
-  navigator.serviceWorker.getRegistration().then((reg) => {
+  /* serviceWorker.ready espera o registro existir (getRegistration
+   * devolvia vazio se chamado antes do registro, e o vigia morria).
+   * Registrar de novo com updateViaCache 'none' força conferir o
+   * sw.js novo no servidor a cada abertura, sem cache HTTP no meio. */
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .catch(() => navigator.serviceWorker.ready)
+    .then((reg) => {
     if (!reg) return;
     let waitingWorker = null;
     let noticeTimer = null;
@@ -12071,13 +12424,21 @@ watchServiceWorkerUpdates = function () {
         if (worker.state === 'installed' && navigator.serviceWorker.controller) announce(worker);
       });
     });
-    // Procura atualização ao abrir, ao voltar para a aba e de hora em hora.
-    const check = () => { reg.update().catch(() => {}); };
+    // Procura atualização ao abrir, ao voltar para a aba/janela e de
+    // hora em hora. O aviso só aparece sem interromper a digitação
+    // (showNotice adia enquanto houver texto não salvo ou foco).
+    const check = () => {
+      reg.update().catch(() => {});
+      if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+    };
     check();
+    setTimeout(check, 5000);
+    setTimeout(check, 30000);
     setInterval(check, 3600000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) check();
     });
+    window.addEventListener('focus', check);
   }).catch(() => {});
 };
 
