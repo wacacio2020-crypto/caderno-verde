@@ -1,5 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#00a82d"/>
-  <text x="256" y="330" font-size="220" text-anchor="middle" font-family="sans-serif" fill="#ffffff">CV</text>
-  <rect x="96" y="400" width="320" height="16" rx="8" fill="#ffffff" opacity="0.35"/>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#25c04e"/>
+      <stop offset="0.5" stop-color="#00a82e"/>
+      <stop offset="1" stop-color="#0e9a43"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#g)"/>
+  <rect x="87" y="87" width="338" height="338" rx="23" fill="#ffffff"/>
+  <rect x="154" y="178" width="205" height="28" rx="14" fill="#00a82e"/>
+  <rect x="154" y="242" width="205" height="28" rx="14" fill="#00a82e"/>
+  <rect x="154" y="306" width="205" height="28" rx="14" fill="#00a82e"/>
 </svg>

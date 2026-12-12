@@ -10,7 +10,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-12-5';
+const APP_VERSION = '2026-12-12-6';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
