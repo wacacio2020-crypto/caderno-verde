@@ -386,9 +386,12 @@
             </div>
           </details>
           <div id="tag-suggestions" class="tag-suggestions"></div>
+          <div class="toolbar-wrap">
+            <button class="tb-scroll-btn tb-scroll-left" type="button" title="Ver opções anteriores da barra" aria-label="Ver opções anteriores da barra de formatação" tabindex="-1">‹</button>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
             <button data-cmd="undo" type="button" title="Desfazer (Ctrl+Z)" aria-label="Desfazer (Ctrl+Z)">↩</button>
             <button data-cmd="redo" type="button" title="Refazer (Ctrl+Y)" aria-label="Refazer (Ctrl+Y)">↪</button>
+            <button class="tb-attach-btn" data-cmd="attach" type="button" title="Anexar arquivo (PDF, documento…)" aria-label="Anexar arquivo (PDF, documento…)">📎 Anexar</button>
             <span class="tb-sep"></span>
             <button data-cmd="formatBlock:h1" type="button" title="Título grande" aria-label="Título grande">H1</button>
             <button data-cmd="formatBlock:h2" type="button" title="Título" aria-label="Título">H2</button>
@@ -435,13 +438,14 @@
             <button id="btn-record-audio" type="button" title="Gravar áudio" aria-label="Gravar áudio">🎙️</button>
             <button data-cmd="dictate" type="button" title="Ditar por voz (falar e virar texto)" aria-label="Ditar por voz (falar e virar texto)">🎤</button>
             <button data-cmd="draw" type="button" title="Desenhar à mão" aria-label="Desenhar à mão">✏️</button>
-            <button data-cmd="attach" type="button" title="Anexar arquivo (PDF, documento…)" aria-label="Anexar arquivo (PDF, documento…)">📎</button>
             <button data-cmd="ocr" type="button" title="Ler o texto de uma foto ou print" aria-label="Ler o texto de uma foto ou print">🔤</button>
             <span class="tb-sep"></span>
             <button data-cmd="removeFormat" type="button" title="Limpar formatação" aria-label="Limpar formatação">✕</button>
             <input id="tb-image-file" type="file" accept="image/*" hidden>
             <input id="tb-attach-file" type="file" hidden>
             <input id="tb-ocr-file" type="file" accept="image/*" hidden>
+          </div>
+            <button class="tb-scroll-btn tb-scroll-right" type="button" title="Ver mais opções da barra" aria-label="Ver mais opções da barra de formatação" tabindex="-1">›</button>
           </div>
           <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
           <div class="editor-footer">

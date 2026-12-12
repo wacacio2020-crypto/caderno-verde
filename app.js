@@ -12550,10 +12550,103 @@ function initKeyboardToolbar() {
   document.addEventListener('focusout', () => setTimeout(update, 80));
   update();
 }
+/* ---------- barra de formatação: setinhas, roda e arrastar ----------
+ * A barra rola de lado, mas a barra de rolagem é escondida: no PC não
+ * havia como alcançar as opções da direita. Aqui entram as setinhas
+ * nas pontas (só quando há conteúdo escondido daquele lado), a roda
+ * do mouse rolando de lado e o arrastar com o mouse. No celular o
+ * deslize com o dedo continua sendo o da rolagem nativa. */
+function toolbarScrollState(scrollLeft, clientWidth, scrollWidth) {
+  const max = Math.max(0, scrollWidth - clientWidth);
+  const pos = Math.min(Math.max(0, scrollLeft), max);
+  return { left: pos > 2, right: pos < max - 2, max };
+}
+function initToolbarScroll() {
+  const wrap = document.querySelector('.toolbar-wrap');
+  const bar = wrap && wrap.querySelector('.toolbar');
+  if (!wrap || !bar) return;
+  const btnLeft = wrap.querySelector('.tb-scroll-left');
+  const btnRight = wrap.querySelector('.tb-scroll-right');
+  const update = () => {
+    const st = toolbarScrollState(bar.scrollLeft, bar.clientWidth, bar.scrollWidth);
+    wrap.classList.toggle('can-scroll-left', st.left);
+    wrap.classList.toggle('can-scroll-right', st.right);
+    if (btnLeft) btnLeft.tabIndex = st.left ? 0 : -1;
+    if (btnRight) btnRight.tabIndex = st.right ? 0 : -1;
+  };
+  const step = (dir) => {
+    const amount = Math.max(160, Math.round(bar.clientWidth * 0.7));
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    bar.scrollBy({ left: dir * amount, behavior: reduce ? 'auto' : 'smooth' });
+  };
+  if (btnLeft) btnLeft.addEventListener('click', (e) => { e.preventDefault(); step(-1); });
+  if (btnRight) btnRight.addEventListener('click', (e) => { e.preventDefault(); step(1); });
+  // Setinhas não roubam o foco do editor (a seleção continua valendo).
+  [btnLeft, btnRight].forEach((b) => { if (b) b.addEventListener('mousedown', (e) => e.preventDefault()); });
+  bar.addEventListener('scroll', update, { passive: true });
+  // Roda do mouse sobre a barra rola de lado (só quando há para onde ir;
+  // no fim da barra a roda volta a rolar a página normalmente).
+  bar.addEventListener('wheel', (e) => {
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1;
+    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
+    if (!delta) return;
+    const st = toolbarScrollState(bar.scrollLeft, bar.clientWidth, bar.scrollWidth);
+    if ((delta > 0 && !st.right) || (delta < 0 && !st.left)) return;
+    e.preventDefault();
+    bar.scrollLeft += delta;
+  }, { passive: false });
+  // Arrastar com o mouse rola a barra; clique simples continua clicando
+  // no botão (o clique só é cancelado se arrastou de verdade).
+  let drag = null;
+  let suppressClick = false;
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    drag = { x: e.clientX, left: bar.scrollLeft, moved: false, id: e.pointerId };
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 5) {
+      drag.moved = true;
+      bar.classList.add('tb-dragging');
+      try { bar.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+    if (drag.moved) bar.scrollLeft = drag.left - dx;
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (drag.moved) suppressClick = true;
+    drag = null;
+    bar.classList.remove('tb-dragging');
+  };
+  bar.addEventListener('pointerup', endDrag);
+  bar.addEventListener('pointercancel', endDrag);
+  bar.addEventListener('click', (e) => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  // Recalcular quando a janela/barra muda de tamanho ou o modo muda
+  // (simples/compacto escondem ou encolhem botões).
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(update);
+    ro.observe(bar);
+    ro.observe(wrap);
+  }
+  window.addEventListener('resize', update);
+  if (window.MutationObserver) {
+    new MutationObserver(update).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  }
+  update();
+  requestAnimationFrame(update);
+  setTimeout(update, 300);
+}
 function initRound5() {
   migrateLegacyBiometricSecret();
   mergeLocalOnlyNotes();
   initKeyboardToolbar();
+  initToolbarScroll();
   if (state.mode === 'local') {
     maybeAutoCleanTrash();
   }

@@ -1423,3 +1423,78 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
   .pdf-pages { max-height: 68vh; padding: 8px; }
   .pdf-toolbar .pdf-status { flex-basis: 100%; }
 }
+
+/* ---- Barra de formatação alcançável (2026-12-12) ----
+ * A barra é uma fileira só com rolagem lateral e a barra de rolagem
+ * escondida: no computador não havia como chegar às opções da direita
+ * (anexar, áudio etc.). Agora há setinhas nas pontas quando existe
+ * conteúdo escondido daquele lado, roda do mouse rola de lado e
+ * arrastar com o mouse também (app.js: initToolbarScroll). No celular
+ * o deslize com o dedo continua igual. */
+.toolbar-wrap { position: relative; min-width: 0; }
+.toolbar-wrap .toolbar {
+  -webkit-mask-image: none;
+          mask-image: none;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.toolbar-wrap.can-scroll-right .toolbar {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent);
+          mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent);
+}
+.toolbar-wrap.can-scroll-left .toolbar {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 56px);
+          mask-image: linear-gradient(to right, transparent, #000 56px);
+}
+.toolbar-wrap.can-scroll-left.can-scroll-right .toolbar {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent);
+          mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent);
+}
+.tb-scroll-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+  width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  display: none; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 28px; line-height: 1; padding: 0 0 3px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .28);
+}
+.tb-scroll-left { left: 4px; }
+.tb-scroll-right { right: 4px; }
+.toolbar-wrap.can-scroll-left .tb-scroll-left,
+.toolbar-wrap.can-scroll-right .tb-scroll-right { display: inline-flex; }
+.tb-scroll-btn:hover { background: var(--accent-soft); color: var(--accent-dark); }
+.tb-scroll-btn:active { background: var(--accent-soft); }
+/* Anexar fica logo no começo, com nome, para achar sem rolar. */
+.toolbar .tb-attach-btn {
+  font-weight: 700; white-space: nowrap;
+  background: var(--accent-soft); color: var(--accent-dark);
+}
+.toolbar .tb-attach-btn:hover { background: var(--accent-soft); filter: brightness(1.06); }
+@media (hover: hover) and (pointer: fine) {
+  .toolbar-wrap.can-scroll-left .toolbar,
+  .toolbar-wrap.can-scroll-right .toolbar { cursor: grab; }
+  .toolbar.tb-dragging { cursor: grabbing; }
+  .toolbar.tb-dragging button { pointer-events: none; }
+}
+/* Modo leitura e impressão: a barra inteira some, setinhas junto. */
+#view-editor.read-mode .toolbar-wrap { display: none; }
+@media print {
+  .toolbar-wrap { display: none !important; }
+}
+/* Celular com teclado aberto: quem gruda acima do teclado é o
+ * conjunto (barra + setinhas), não só a barra. */
+@media (max-width: 900px) {
+  body.kb-open .toolbar-wrap {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(var(--kb-offset, 0px) + 6px);
+    z-index: 70;
+  }
+  body.kb-open .toolbar-wrap .toolbar {
+    position: static;
+    border-radius: 12px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+  }
+}
