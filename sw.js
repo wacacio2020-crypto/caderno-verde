@@ -1,7 +1,8 @@
 /* Caderno Verde — Service Worker (PWA)
  * - Arquivos do app: cache versionado (trocar a versão força atualização).
  * - Bibliotecas de CDN (Firebase, KaTeX, Mermaid, JSZip, html2canvas,
- *   Tesseract): cache em tempo de execução, para abrir offline de verdade.
+ *   Tesseract, PDF.js e suas fontes/mapas): cache em tempo de
+ *   execução, para abrir offline de verdade.
  * - Dados/login do Firebase NUNCA vão para o cache (só os arquivos .js).
  * - Nova versão: página e código sempre da mesma versão (cache
  *   versionado). O app avisa "nova versão disponível" com lembrete
@@ -10,7 +11,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-12-7';
+const APP_VERSION = '2026-12-12-8';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -28,7 +29,7 @@ const ASSETS = [
 ];
 /* Só bibliotecas conhecidas entram no cache de CDN. */
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'www.gstatic.com'];
-const CDN_PATH_OK = /\.(js|css|woff2?|ttf|png|svg)(\?.*)?$/i;
+const CDN_PATH_OK = /\.(js|mjs|css|woff2?|ttf|png|svg|bcmap|pfb)(\?.*)?$/i;
 
 /* Mantém o cache de CDN enxuto: apaga as entradas mais antigas. */
 async function trimCache(cache, maxEntries) {

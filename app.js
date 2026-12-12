@@ -3356,7 +3356,7 @@ function sanitizeHtml(html) {
           ((tag === 'AUDIO' || tag === 'VIDEO') && name === 'controls') ||
           (tag === 'INPUT' && (name === 'type' || name === 'checked')) ||
           ((tag === 'TD' || tag === 'TH') && (name === 'colspan' || name === 'rowspan') && /^\d{1,2}$/.test(attr.value)) ||
-          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid|attachment|drawing|drive-file|drive-attachment|attachment-open|photo-caption|img-small|img-medium|img-large|audio-transcript)/.test(attr.value)) ||
+          (name === 'class' && /^(checklist|done|callout|accordion|note-link|math-block|mermaid|attachment|drawing|drive-file|drive-attachment|attachment-open|att-open-hint|photo-caption|img-small|img-medium|img-large|audio-transcript)/.test(attr.value)) ||
           (tag === 'DIV' && name === 'data-katex');
         if (!keep) child.removeAttribute(attr.name);
       });
@@ -5637,19 +5637,36 @@ function clearDriveStatus(el) {
 }
 function decorateDriveAttachment(el, root) {
   if (!root || root.id !== 'note-editor') return;
+  /* Bloco não editável: o toque abre o anexo em vez de posicionar o
+   * cursor dentro dele (vale também para anexo embutido antigo). */
+  el.contentEditable = 'false';
+  el.setAttribute('role', 'button');
+  el.setAttribute('tabindex', '0');
+  const link = el.querySelector('a');
+  const name = el.dataset.driveName || (link && (link.getAttribute('download') || link.textContent.trim())) || 'anexo';
+  el.setAttribute('aria-label', 'Abrir anexo ' + name);
+  el.title = 'Toque para abrir';
+  if (!el.querySelector('.att-open-hint')) {
+    const hint = document.createElement('span');
+    hint.className = 'att-open-hint no-save';
+    hint.textContent = 'Toque para abrir';
+    el.appendChild(hint);
+  }
   if (el.querySelector('.drive-remove-attachment')) return;
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn-ghost btn-small drive-remove-attachment no-save';
   button.textContent = 'Remover da nota';
-  button.title = 'Tira o anexo desta nota. O arquivo continua na pasta “Caderno Verde” do seu Drive.';
+  button.title = el.dataset.driveId
+    ? 'Tira o anexo desta nota. O arquivo continua na pasta “Caderno Verde” do seu Drive.'
+    : 'Tira o anexo desta nota. Como ele está guardado dentro da nota, o arquivo sai junto.';
   el.appendChild(button);
 }
 async function hydrateDriveFiles(root, options) {
   if (!root) return;
   const opts = options || {};
   const elements = Array.from(root.querySelectorAll(
-    'img[data-drive-id], audio[data-drive-id], video[data-drive-id], .attachment[data-drive-id]'));
+    'img[data-drive-id], audio[data-drive-id], video[data-drive-id], .attachment'));
   await Promise.all(elements.map(async (el) => {
     const ref = driveElementRef(el);
     if (!ref.id) return;
@@ -5855,9 +5872,10 @@ async function insertAttachmentFile(file) {
   const reader = new FileReader();
   reader.onload = () => {
     insertHtmlInEditor(
-      '<p class="attachment"><span>📎</span><a href="' + esc(reader.result) + '" download="' + esc(file.name) +
-      '" target="_blank" rel="noopener">' + esc(file.name) + '</a>' +
+      '<p class="attachment" contenteditable="false"><span>📎</span><a href="' + esc(reader.result) +
+      '" class="attachment-open" download="' + esc(file.name) + '">' + esc(file.name) + '</a>' +
       '<span class="att-size">' + esc(fmtBytes(file.size)) + '</span></p><p></p>');
+    hydrateDriveFiles($('#note-editor'));
     toast(driveFallbackNote() + ' o anexo pequeno ficou dentro da própria nota.');
   };
   reader.readAsDataURL(file);
@@ -8300,18 +8318,24 @@ function initExtras2() {
   bindDragDropFiles();
   document.addEventListener('selectionchange', captureDriveEditorRange);
   document.addEventListener('click', (e) => {
-    const removeBtn = e.target.closest ? e.target.closest('.drive-remove-attachment') : null;
+    if (!e.target.closest) return;
+    const removeBtn = e.target.closest('.drive-remove-attachment');
     if (removeBtn) {
       e.preventDefault();
-      const holder = removeBtn.closest('.attachment[data-drive-id]');
-      if (holder) removeDriveAttachment(holder);
+      e.stopPropagation();
+      const holder = removeBtn.closest('.attachment');
+      if (holder && holder.dataset.driveId) removeDriveAttachment(holder);
+      else if (holder) removeEmbeddedAttachment(holder);
       return;
     }
-    const link = e.target.closest ? e.target.closest('a.attachment-open[data-drive-id]') : null;
-    if (link) {
+    /* Tocar em qualquer parte do anexo abre — Drive ou embutido, modo
+     * leitura ou edição. Antes só o link do Drive tinha tratamento:
+     * o PDF embutido dentro do editor editável só posicionava o
+     * cursor e nada abria. */
+    const holder = e.target.closest('#note-editor .attachment');
+    if (holder) {
       e.preventDefault();
-      const holder = link.closest('.attachment[data-drive-id]') || link;
-      openDriveAttachment(holder);
+      openAttachmentElement(holder);
     }
   });
   watchServiceWorkerUpdates();
@@ -8749,48 +8773,424 @@ function openInGoogleCalendar() {
 }
 
 /* ---------------- prévia de PDF (e vídeo) dentro do app ----------------
- * A prévia é montada pelo app com o arquivo baixado com permissão
- * (object URL); nada de HTML cru salvo na nota. */
+ * PDF é desenhado página a página em canvas com o PDF.js (CDN, com
+ * cache offline pelo service worker). Antes a prévia era um iframe
+ * com o arquivo: o navegador/WebView do Android não renderiza PDF
+ * em iframe, então tocava e não abria nada (ou abria em branco).
+ * Anexo embutido na nota (reserva local) abre pelo mesmo caminho. */
+const PDFJS_VERSION = '4.2.67';
+const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/legacy/build/';
+const PDFJS_CMAPS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/cmaps/';
+const PDFJS_FONTS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/standard_fonts/';
+let pdfJsPromise = null;
+let pdfPreviewState = null;
+
+function isPdfNameType(name, type) {
+  return /pdf$/i.test(type || '') || /\.pdf$/i.test(name || '');
+}
+/* O que fazer ao tocar num anexo: função pura, testável fora do DOM. */
+function attachmentOpenAction(holder) {
+  if (!holder) return { kind: 'none' };
+  const ds = holder.dataset || {};
+  if (ds.driveId) {
+    return { kind: 'drive', id: ds.driveId, name: ds.driveName || 'arquivo',
+      type: ds.driveType || '', isPdf: isPdfNameType(ds.driveName, ds.driveType),
+      isVideo: /^video\//.test(ds.driveType || '') || ds.driveKind === 'video' };
+  }
+  const link = holder.querySelector ? holder.querySelector('a[href^="data:"]') : null;
+  if (link) {
+    const href = link.getAttribute('href') || '';
+    const name = link.getAttribute('download') || (link.textContent || '').trim() || 'anexo';
+    const mime = (href.match(/^data:([^;,]+)/) || [])[1] || '';
+    return { kind: 'embedded', name: name, type: mime, href: href,
+      isPdf: isPdfNameType(name, mime), isVideo: /^video\//.test(mime) };
+  }
+  return { kind: 'none' };
+}
+function openAttachmentElement(holder) {
+  const action = attachmentOpenAction(holder);
+  if (action.kind === 'drive') { openDriveAttachment(holder); return; }
+  if (action.kind === 'embedded') { openEmbeddedAttachment(holder, action); return; }
+  toast('Este anexo não tem o arquivo guardado aqui para abrir. Se ele estava no Google Drive, conecte ao Drive e tente de novo.');
+}
+async function removeEmbeddedAttachment(el) {
+  const action = attachmentOpenAction(el);
+  const name = action.name || 'este anexo';
+  if (!(await appConfirm('Tirar “' + name + '” desta nota?\n\nEle está guardado dentro da própria nota, então o arquivo sai junto e não dá para recuperar depois de salvar.',
+    { title: 'Tirar da nota', okText: 'Tirar da nota', danger: true }))) return;
+  el.remove();
+  scheduleSave();
+  toast('Anexo removido da nota.');
+}
+/* Enter/Espaço com o anexo focado também abre (teclado e acessibilidade). */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const holder = e.target && e.target.closest ? e.target.closest('#note-editor .attachment') : null;
+  if (!holder || e.target !== holder) return;
+  e.preventDefault();
+  openAttachmentElement(holder);
+});
+
+function loadPdfJs() {
+  if (pdfJsPromise) return pdfJsPromise;
+  const attempt = (async () => {
+    const lib = await import(PDFJS_BASE + 'pdf.min.mjs');
+    try {
+      /* O worker vem do mesmo CDN; buscar o código e rodar de um blob
+       * evita o bloqueio de worker de outra origem. A busca passa pelo
+       * service worker, então depois da primeira vez abre offline. */
+      const res = await fetch(PDFJS_BASE + 'pdf.worker.min.mjs');
+      if (!res.ok) throw new Error('worker ' + res.status);
+      const code = await res.text();
+      const workerUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      lib.GlobalWorkerOptions.workerPort = new Worker(workerUrl, { type: 'module' });
+    } catch (e) {
+      lib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.mjs';
+    }
+    return lib;
+  })();
+  pdfJsPromise = Promise.race([
+    attempt,
+    new Promise((_, reject) => setTimeout(
+      () => reject(driveError('pdfjs-timeout', 'O leitor de PDF demorou demais para carregar.')), 30000))
+  ]);
+  pdfJsPromise.catch(() => { pdfJsPromise = null; }); // falhou: próxima vez tenta de novo
+  return pdfJsPromise;
+}
+function pdfOpenErrorMessage(e) {
+  const code = e && e.code;
+  if (code === 'drive-declined') return 'O acesso ao Google Drive não foi autorizado, então não deu para buscar este PDF. O arquivo continua guardado lá.';
+  if (code === 'drive-auth-needed' || code === 'drive-login' || code === 'drive-no-token') {
+    return 'Precisa reconectar ao seu Google Drive para buscar este PDF. O anexo continua na nota.';
+  }
+  if (code === 'drive-offline' || !navigator.onLine) {
+    return 'Sem internet para buscar este PDF agora. Se ele já foi aberto neste aparelho, tente de novo; senão, conecte à internet.';
+  }
+  if (code === 'drive-not-found') return 'Este arquivo não foi encontrado na pasta “Caderno Verde” do seu Drive. Ele pode ter sido apagado ou movido por lá.';
+  if (code === 'drive-timeout') return 'A busca no Google Drive demorou demais. Confira a internet e tente de novo.';
+  if (code === 'pdfjs-timeout' || code === 'pdfjs-load') {
+    return 'Não foi possível carregar o leitor de PDF. Na primeira vez ele precisa de internet; depois fica guardado no aparelho e abre offline.';
+  }
+  if (code === 'pdf-password-cancelled') return 'Você cancelou a senha, então o PDF não abriu. Toque em tentar de novo quando quiser digitar a senha.';
+  if (e && e.name === 'PasswordException') return 'Este PDF é protegido por senha e a senha não foi aceita.';
+  if (e && e.name === 'InvalidPDFException') return 'Este arquivo não parece ser um PDF válido, ou está danificado.';
+  return 'Não foi possível abrir este PDF agora. O anexo continua na nota — tente de novo ou baixe o arquivo.';
+}
+function cleanupPdfPreview() {
+  const st = pdfPreviewState;
+  pdfPreviewState = null;
+  if (!st) return;
+  st.closed = true;
+  if (st.observer) { try { st.observer.disconnect(); } catch (e) {} }
+  if (st.loadingTask) { try { st.loadingTask.destroy(); } catch (e) {} }
+  if (st.pdf) { try { st.pdf.destroy(); } catch (e) {} }
+  if (st.objectUrl) { try { URL.revokeObjectURL(st.objectUrl); } catch (e) {} }
+}
+/* Fechar a janela limpa a prévia (documento, observador e object URL). */
+const _closeModalPdf = closeModal;
+closeModal = function (fromPop) {
+  cleanupPdfPreview();
+  _closeModalPdf(fromPop);
+};
+
+/* Abre a prévia já com a janela visível: carregando, erro com saída ou
+ * páginas desenhadas — nunca silêncio nem tela branca.
+ * loadBlob(retry) devolve o arquivo (Drive ou embutido). */
+function openPdfPreview(name, loadBlob) {
+  cleanupPdfPreview();
+  const st = { name: name, blob: null, pdf: null, loadingTask: null, observer: null,
+    objectUrl: '', zoom: 1, closed: false, pages: [] };
+  pdfPreviewState = st;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'pdf-viewer';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'pdf-toolbar';
+  const status = document.createElement('span');
+  status.className = 'pdf-status';
+  status.textContent = 'Abrindo o PDF…';
+  const zoomOut = document.createElement('button');
+  zoomOut.type = 'button'; zoomOut.className = 'btn-ghost pdf-tool-btn';
+  zoomOut.textContent = '−'; zoomOut.title = 'Diminuir'; zoomOut.setAttribute('aria-label', 'Diminuir o PDF');
+  const zoomLabel = document.createElement('span');
+  zoomLabel.className = 'pdf-zoom-label'; zoomLabel.textContent = '100%';
+  const zoomIn = document.createElement('button');
+  zoomIn.type = 'button'; zoomIn.className = 'btn-ghost pdf-tool-btn';
+  zoomIn.textContent = '+'; zoomIn.title = 'Aumentar'; zoomIn.setAttribute('aria-label', 'Aumentar o PDF');
+  const downloadBtn = document.createElement('button');
+  downloadBtn.type = 'button'; downloadBtn.className = 'btn-ghost pdf-tool-btn';
+  downloadBtn.textContent = '⬇ Baixar'; downloadBtn.disabled = true;
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button'; closeBtn.className = 'btn-ghost pdf-tool-btn';
+  closeBtn.textContent = 'Fechar';
+  toolbar.append(status, zoomOut, zoomLabel, zoomIn, downloadBtn, closeBtn);
+
+  const message = document.createElement('div');
+  message.className = 'pdf-message hidden';
+  const pagesBox = document.createElement('div');
+  pagesBox.className = 'pdf-pages';
+  const loading = document.createElement('p');
+  loading.className = 'pdf-loading';
+  loading.textContent = '⏳ Buscando o arquivo e preparando as páginas…';
+  pagesBox.appendChild(loading);
+  wrap.append(toolbar, message, pagesBox);
+  pagesBox.tabIndex = -1;
+  openModal('📕 ' + name, wrap, true);
+  try { pagesBox.focus({ preventScroll: true }); } catch (e) {}
+
+  closeBtn.addEventListener('click', () => closeModal());
+  downloadBtn.addEventListener('click', () => {
+    if (st.blob) downloadFile(name, st.blob, 'application/pdf');
+  });
+  const setZoom = (z) => {
+    st.zoom = Math.min(3, Math.max(0.5, Math.round(z * 100) / 100));
+    zoomLabel.textContent = Math.round(st.zoom * 100) + '%';
+    st.pages.forEach((pg) => {
+      pg.el.style.width = (st.zoom * 100) + '%';
+      if (pg.rendered) { pg.rendered = false; pg.el.innerHTML = ''; }
+    });
+    st.pages.forEach((pg) => { if (pg.visible) renderPdfPage(st, pg); });
+  };
+  zoomIn.addEventListener('click', () => setZoom(st.zoom + 0.25));
+  zoomOut.addEventListener('click', () => setZoom(st.zoom - 0.25));
+  let scrollRaf = 0;
+  pagesBox.addEventListener('scroll', () => {
+    if (scrollRaf || !st.pdf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      const top = pagesBox.getBoundingClientRect().top;
+      let current = 1;
+      st.pages.forEach((pg) => {
+        if (pg.el.getBoundingClientRect().top <= top + 80) current = pg.num;
+      });
+      status.textContent = 'Página ' + current + ' de ' + st.pdf.numPages;
+    });
+  });
+
+  const showError = (err, retryFn) => {
+    if (st.closed) return;
+    status.textContent = 'Não abriu';
+    pagesBox.innerHTML = '';
+    message.innerHTML = '';
+    message.classList.remove('hidden');
+    const text = document.createElement('p');
+    text.textContent = '⚠️ ' + pdfOpenErrorMessage(err);
+    message.appendChild(text);
+    const row = document.createElement('div');
+    row.className = 'app-dialog-actions';
+    const mkBtn = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = cls + ' app-dialog-btn'; b.textContent = label;
+      b.addEventListener('click', fn);
+      row.appendChild(b);
+      return b;
+    };
+    if (retryFn) mkBtn('🔄 Reconectar e tentar de novo', 'btn-primary', () => { message.classList.add('hidden'); run(true); });
+    if (st.blob) {
+      mkBtn('⬇ Baixar o PDF', 'btn-ghost', () => downloadFile(name, st.blob, 'application/pdf'));
+      mkBtn('Abrir fora do app', 'btn-ghost', () => {
+        if (!st.objectUrl) st.objectUrl = URL.createObjectURL(st.blob);
+        const win = window.open(st.objectUrl, '_blank');
+        if (!win) toast('O aparelho não deixou abrir fora do app. Use o botão Baixar.');
+      });
+    }
+    mkBtn('Fechar', 'btn-ghost', () => closeModal());
+    message.appendChild(row);
+  };
+
+  const askPassword = () => new Promise((resolve) => {
+    message.innerHTML = '';
+    message.classList.remove('hidden');
+    const text = document.createElement('p');
+    text.textContent = '🔒 Este PDF é protegido por senha. Digite a senha para abrir aqui:';
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.setAttribute('aria-label', 'Senha do PDF');
+    const row = document.createElement('div');
+    row.className = 'app-dialog-actions';
+    const ok = document.createElement('button');
+    ok.type = 'button'; ok.className = 'btn-primary app-dialog-btn'; ok.textContent = 'Abrir com a senha';
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'btn-ghost app-dialog-btn'; cancel.textContent = 'Cancelar';
+    ok.addEventListener('click', () => { message.classList.add('hidden'); resolve(input.value); });
+    cancel.addEventListener('click', () => { message.classList.add('hidden'); resolve(null); });
+    row.append(ok, cancel);
+    message.append(text, input, row);
+    setTimeout(() => input.focus(), 60);
+  });
+
+  const run = async (retry) => {
+    status.textContent = 'Abrindo o PDF…';
+    pagesBox.innerHTML = '';
+    pagesBox.appendChild(loading);
+    try {
+      if (!st.blob || retry) {
+        st.blob = await loadBlob(!!retry);
+        if (st.closed) return;
+        downloadBtn.disabled = false;
+      }
+      let lib;
+      try {
+        lib = await loadPdfJs();
+      } catch (e) {
+        throw driveError(e && e.code === 'pdfjs-timeout' ? 'pdfjs-timeout' : 'pdfjs-load',
+          'Não foi possível carregar o leitor de PDF.');
+      }
+      if (st.closed) return;
+      const data = new Uint8Array(await st.blob.arrayBuffer());
+      const loadingTask = lib.getDocument({
+        data: data,
+        cMapUrl: PDFJS_CMAPS, cMapPacked: true,
+        standardFontDataUrl: PDFJS_FONTS,
+        isEvalSupported: false
+      });
+      st.loadingTask = loadingTask;
+      loadingTask.onPassword = async (updatePassword) => {
+        const pw = await askPassword();
+        if (pw) updatePassword(pw);
+        else { st.passwordCancelled = true; try { loadingTask.destroy(); } catch (e) {} }
+      };
+      const pdf = await loadingTask.promise;
+      if (st.closed) { try { pdf.destroy(); } catch (e) {} return; }
+      st.pdf = pdf;
+      status.textContent = pdf.numPages + (pdf.numPages === 1 ? ' página' : ' páginas');
+      pagesBox.innerHTML = '';
+      st.pages = [];
+      for (let num = 1; num <= pdf.numPages; num++) {
+        const el = document.createElement('div');
+        el.className = 'pdf-page';
+        el.style.width = (st.zoom * 100) + '%';
+        el.textContent = 'Página ' + num + '…';
+        pagesBox.appendChild(el);
+        st.pages.push({ num: num, el: el, rendered: false, rendering: false, visible: false });
+      }
+      if ('IntersectionObserver' in window) {
+        st.observer = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            const pg = st.pages.find((p) => p.el === entry.target);
+            if (!pg) return;
+            pg.visible = entry.isIntersecting;
+            if (entry.isIntersecting) renderPdfPage(st, pg);
+            else if (pg.rendered && pdf.numPages > 12) {
+              pg.rendered = false;
+              pg.el.innerHTML = 'Página ' + pg.num + '…';
+            }
+          });
+        }, { root: pagesBox, rootMargin: '500px 0px' });
+        st.pages.forEach((pg) => st.observer.observe(pg.el));
+      } else {
+        st.pages.forEach((pg) => { pg.visible = true; renderPdfPage(st, pg); });
+      }
+      if (st.pages[0]) { st.pages[0].visible = true; renderPdfPage(st, st.pages[0]); }
+    } catch (e) {
+      if (!st.closed) showError(st.passwordCancelled ? { code: 'pdf-password-cancelled' } : e, true);
+      st.passwordCancelled = false;
+    }
+  };
+  run(false);
+}
+async function renderPdfPage(st, pg) {
+  if (!st.pdf || pg.rendered || pg.rendering || st.closed) return;
+  pg.rendering = true;
+  try {
+    const page = await st.pdf.getPage(pg.num);
+    if (st.closed) return;
+    const base = page.getViewport({ scale: 1 });
+    pg.el.style.aspectRatio = base.width + ' / ' + base.height;
+    const cssWidth = Math.max(280, pg.el.clientWidth || 360);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const scale = Math.min((cssWidth / base.width) * dpr, 2200 / base.width);
+    const viewport = page.getViewport({ scale: scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'Página ' + pg.num + ' do PDF');
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+    if (st.closed) return;
+    pg.el.innerHTML = '';
+    pg.el.appendChild(canvas);
+    pg.rendered = true;
+  } catch (e) {
+    if (!st.closed) pg.el.textContent = '⚠️ Não foi possível desenhar a página ' + pg.num + '. Use Baixar para ver o arquivo.';
+  } finally {
+    pg.rendering = false;
+  }
+}
+
+/* Vídeo do Drive/embutido: janela imediata, erro com tentar de novo. */
+function openVideoPreview(name, loadBlob) {
+  cleanupPdfPreview();
+  const st = { name: name, blob: null, objectUrl: '', closed: false, pages: [] };
+  pdfPreviewState = st;
+  const wrap = document.createElement('div');
+  const status = document.createElement('p');
+  status.className = 'muted';
+  status.textContent = '⏳ Buscando o vídeo…';
+  wrap.appendChild(status);
+  openModal('🎬 ' + name, wrap, true);
+  const run = async (retry) => {
+    status.textContent = '⏳ Buscando o vídeo…';
+    try {
+      st.blob = await loadBlob(!!retry);
+      if (st.closed) return;
+      st.objectUrl = URL.createObjectURL(st.blob);
+      wrap.innerHTML = '';
+      const video = document.createElement('video');
+      video.className = 'video-preview';
+      video.controls = true; video.playsInline = true; video.src = st.objectUrl;
+      wrap.appendChild(video);
+      const dl = document.createElement('button');
+      dl.type = 'button'; dl.className = 'btn-primary btn-block';
+      dl.textContent = '⬇ Baixar ' + name;
+      dl.addEventListener('click', () => downloadFile(name, st.blob, st.blob.type));
+      wrap.appendChild(dl);
+    } catch (e) {
+      if (st.closed) return;
+      wrap.innerHTML = '';
+      const text = document.createElement('p');
+      text.textContent = '⚠️ ' + pdfOpenErrorMessage(e).replace(/PDF/g, 'vídeo');
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button'; retryBtn.className = 'btn-primary btn-block';
+      retryBtn.textContent = '🔄 Reconectar e tentar de novo';
+      retryBtn.addEventListener('click', () => run(true));
+      wrap.append(text, retryBtn);
+    }
+  };
+  run(false);
+}
+
+function openEmbeddedAttachment(holder, action) {
+  let blob;
+  try {
+    blob = dataUrlToBlob(action.href);
+  } catch (e) {
+    toast('⚠️ Este anexo embutido está danificado e não dá para abrir. O restante da nota continua normal.');
+    return;
+  }
+  if (action.isPdf) { openPdfPreview(action.name, async () => blob); return; }
+  if (action.isVideo) { openVideoPreview(action.name, async () => blob); return; }
+  downloadFile(action.name, blob, action.type || blob.type);
+  toast('Anexo baixado: ' + action.name);
+}
+
 const _openDriveAttachment4 = openDriveAttachment;
 openDriveAttachment = async function (el) {
   const ref = driveElementRef(el);
-  const isPdf = /pdf$/i.test(ref.type || '') || /\.pdf$/i.test(ref.name || '');
+  const isPdf = isPdfNameType(ref.name, ref.type);
   const isVideo = /^video\//.test(ref.type || '') || ref.kind === 'video';
   if (!isPdf && !isVideo) return _openDriveAttachment4(el);
-  try {
-    showDriveProgress('Abrindo ' + ref.name + ' do seu Drive…', 20);
-    const blob = await getDriveBlob(ref.id, { interactive: true });
-    const url = URL.createObjectURL(blob);
-    const wrap = document.createElement('div');
-    if (isPdf) {
-      const frame = document.createElement('iframe');
-      frame.className = 'pdf-preview';
-      frame.title = ref.name;
-      frame.src = url;
-      wrap.appendChild(frame);
-      const note = document.createElement('p');
-      note.className = 'muted';
-      note.textContent = 'Se a prévia não aparecer neste aparelho, baixe o arquivo pelo botão abaixo.';
-      wrap.appendChild(note);
-    } else {
-      const video = document.createElement('video');
-      video.className = 'video-preview';
-      video.controls = true; video.playsInline = true; video.src = url;
-      wrap.appendChild(video);
+  const loadBlob = async (retry) => {
+    if (retry) {
+      /* Reconectar de verdade: pede a permissão de novo (toque da
+       * pessoa) e busca sem usar cópia velha. */
+      await getDriveAccessToken();
+      return getDriveBlob(ref.id, { interactive: true, forceNetwork: true });
     }
-    const dl = document.createElement('button');
-    dl.type = 'button'; dl.className = 'btn-primary btn-block';
-    dl.textContent = '⬇ Baixar ' + ref.name;
-    dl.addEventListener('click', () => downloadFile(ref.name, blob, ref.type || blob.type));
-    wrap.appendChild(dl);
-    openModal((isPdf ? '📕 ' : '🎬 ') + ref.name, wrap, true);
-  } catch (e) {
-    toast(e && e.code === 'drive-declined'
-      ? 'Acesso ao Drive não autorizado. O arquivo continua guardado lá.'
-      : 'Não foi possível abrir este arquivo do Drive agora. Confira a internet e tente de novo.');
-  } finally {
-    hideDriveProgress();
-  }
+    return getDriveBlob(ref.id, { interactive: true });
+  };
+  if (isPdf) openPdfPreview(ref.name, loadBlob);
+  else openVideoPreview(ref.name, loadBlob);
 };
 
 /* ---------------- foto ajustável: girar, recortar, legenda, tamanho ---------------- */
