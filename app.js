@@ -9,6 +9,8 @@
  * FB_ALLOWED_EMAILS) para não colidir com as do arquivo de configuração.
  */
 'use strict';
+/* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
+const APP_VERSION = '2026-12-12-11';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -5230,9 +5232,48 @@ let driveSavedRange = null;
 const driveObjectUrls = new Map();
 const driveBlobPromises = new Map();
 
+/* Traduz qualquer erro do Drive/Google para português simples, sempre
+ * dizendo o próximo passo. Nunca deixar a pessoa sem saber o que houve. */
+function driveErrorMessage(e) {
+  if (!e) return 'Não foi possível falar com o Google Drive. Confira a internet e tente de novo.';
+  const code = e.code || '';
+  if (code === 'drive-declined' || code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request') {
+    return 'A janela do Google foi fechada antes de terminar, então nada foi feito. ' +
+      'Toque de novo e conclua a permissão na janela que abrir.';
+  }
+  if (code === 'auth/popup-blocked' || code === 'drive-popup-blocked') {
+    return 'O navegador bloqueou a janela do Google. Permita janelas pop-up para este site ' +
+      '(ícone na barra de endereço) e toque de novo.';
+  }
+  if (code === 'drive-popup-timeout') {
+    return 'A janela do Google ficou em branco ou não respondeu. Feche essa janela, ' +
+      'permita pop-ups e cookies deste site no navegador e toque de novo.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'O Google recusou a permissão neste endereço do site. Avise quem cuida do ' +
+      'Caderno Verde para liberar este domínio no Firebase.';
+  }
+  if (code === 'auth/network-request-failed' || code === 'drive-offline' || code === 'drive-timeout') {
+    return 'A conexão com o Google caiu no meio do caminho. Confira a internet e tente de novo.';
+  }
+  if (code === 'drive-login') return 'Entre com o Google primeiro para usar o seu Drive.';
+  if (code === 'drive-auth-expired' || code === 'drive-auth-needed' || code === 'drive-no-token') {
+    return 'A permissão do Drive venceu ou não foi concluída. Toque de novo e aceite a permissão do Google.';
+  }
+  if (e.message && /[a-záéíóúâêôãõç]/i.test(e.message) && !/^auth\//.test(e.message)) return e.message;
+  return 'Não foi possível falar com o Google Drive agora. Confira a internet e tente de novo.';
+}
+function normalizeDriveError(e) {
+  if (e && e.isDriveError) return e;
+  const err = driveError((e && e.code) || 'drive-unknown', driveErrorMessage(e));
+  err.cause = e;
+  return err;
+}
 function driveError(code, message) {
   const e = new Error(message || code);
   e.code = code;
+  e.isDriveError = true;
   return e;
 }
 function driveSafeFileName(name, fallback) {
@@ -5314,12 +5355,29 @@ async function getDriveAccessToken(options) {
       'O Google vai pedir permissão. O Caderno Verde só enxerga os arquivos que ele mesmo cria. Continuar?', { title: 'Conectar ao Google Drive', okText: 'Continuar' });
     if (!ok) throw driveError('drive-declined', 'Acesso ao Google Drive não autorizado.');
   }
+  if (opts.onStatus) {
+    opts.onStatus('Abrindo a janela do Google para pedir a permissão do Drive…');
+  }
+  showDriveProgress('Esperando a permissão do Google… Se a janela ficar em branco, feche ela e tente de novo.', 5);
   driveAuthPromise = (async () => {
     const provider = new firebase.auth.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
-    const cred = await auth.currentUser.reauthenticateWithPopup(provider);
+    /* Sem tempo limite, uma janela do Google em branco (pop-up ou
+     * cookies bloqueados) deixava o app esperando para sempre, sem
+     * dizer nada — foi o que aconteceu no "Fazer backup agora".
+     * Em 90 segundos desistimos e explicamos o próximo passo. Se a
+     * permissão chegar depois, o token fica guardado e a próxima
+     * tentativa já entra direto. */
+    let timer = null;
+    const cred = await Promise.race([
+      auth.currentUser.reauthenticateWithPopup(provider),
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(driveError('drive-popup-timeout',
+          driveErrorMessage({ code: 'drive-popup-timeout' }))), 90000);
+      })
+    ]).finally(() => clearTimeout(timer));
     const token = cred && cred.credential && cred.credential.accessToken;
-    if (!token) throw driveError('drive-no-token', 'O Google não devolveu a permissão do Drive.');
+    if (!token) throw driveError('drive-no-token', driveErrorMessage({ code: 'drive-no-token' }));
     driveAccessToken = token;
     // Tokens do Google duram cerca de 1 hora; renovamos um pouco antes.
     driveTokenExpiresAt = Date.now() + 55 * 60 * 1000;
@@ -5327,15 +5385,16 @@ async function getDriveAccessToken(options) {
     return token;
   })();
   try {
-    return await driveAuthPromise;
+    const token = await driveAuthPromise;
+    showDriveProgress('Permissão do Google confirmada ✓', 15);
+    return token;
   } catch (e) {
-    clearDriveToken();
-    if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) {
-      throw driveError('drive-declined', 'Acesso ao Google Drive cancelado.');
-    }
-    throw e;
+    /* Não apaga um token que possa ter chegado atrasado e válido. */
+    if (!driveTokenValid()) clearDriveToken();
+    throw normalizeDriveError(e);
   } finally {
     driveAuthPromise = null;
+    hideDriveProgress();
   }
 }
 async function driveFetch(url, options, fetchOptions) {
@@ -5560,7 +5619,7 @@ async function tryStoreDriveFile(blob, fileName, mimeType, kind, label, options)
     showDriveProgress('Guardado no seu Google Drive ✓', 100);
     return ref;
   } catch (e) {
-    lastDriveError = e;
+    lastDriveError = normalizeDriveError(e);
     console.warn('Não foi possível guardar no Google Drive:', e);
     return null;
   } finally {
@@ -8310,15 +8369,22 @@ appendSettingsExtras = function (wrap) {
   connectDriveBtn.type = 'button'; connectDriveBtn.className = 'btn-primary';
   connectDriveBtn.textContent = driveTokenValid() ? '☁️ Drive conectado (conferir pasta)' : '☁️ Conectar ao meu Google Drive';
   connectDriveBtn.addEventListener('click', async () => {
+    const original = connectDriveBtn.textContent;
+    connectDriveBtn.disabled = true;
+    connectDriveBtn.textContent = driveTokenValid()
+      ? '☁️ Conferindo a pasta no Drive…'
+      : '☁️ Abrindo a janela do Google…';
     try {
-      await getDriveAccessToken();
+      await getDriveAccessToken({ explain: false });
       await ensureDriveFolder();
-      toast('Google Drive conectado. A pasta “Caderno Verde” está pronta.');
+      connectDriveBtn.textContent = '☁️ Drive conectado (conferir pasta)';
+      toast('✅ Google Drive conectado. A pasta “Caderno Verde” está pronta.', null, null, 8000);
       hydrateDriveFiles($('#note-editor'), { interactive: true });
     } catch (e) {
-      toast(e && e.code === 'drive-declined'
-        ? 'Acesso ao Drive não autorizado. Nada foi alterado.'
-        : 'Não foi possível conectar ao Drive agora. Confira a internet e tente de novo.');
+      connectDriveBtn.textContent = original;
+      toast('⚠️ Não conectou ao Drive. ' + driveErrorMessage(e), null, null, 14000);
+    } finally {
+      connectDriveBtn.disabled = false;
     }
   });
   const migrateBtn = document.createElement('button');
@@ -8774,19 +8840,64 @@ async function pruneDriveBackups(keep) {
     return old.length;
   } catch (e) { return 0; }
 }
+let lastBackupError = null;
+let backupInProgress = false;
+function refreshLastBackupLabels() {
+  const text = 'Último backup: ' +
+    (state.settings.lastBackupAt ? fmtDateTime(state.settings.lastBackupAt) : 'nunca');
+  document.querySelectorAll('p').forEach((p) => {
+    if (/^Último backup:/.test(p.textContent || '')) p.textContent = text;
+  });
+  document.querySelectorAll('.last-backup-label').forEach((el) => { el.textContent = text; });
+}
 async function runDriveBackup(opts) {
   const o = opts || {};
-  const made = await makeBackupPayload(!o.silent);
-  if (!made) return false;
-  const fileName = 'caderno-verde-backup-' + todayIsoLocal() + (made.encrypted ? '-protegido' : '') + '.json';
-  const blob = new Blob([JSON.stringify(made.data)], { type: 'application/json' });
-  const ref = await tryStoreDriveFile(blob, fileName, 'application/json', 'backup',
-    o.silent ? '' : 'Guardando backup no seu Drive…');
-  if (!ref) return false;
-  state.settings.lastBackupAt = nowIso();
-  saveSettings();
-  await pruneDriveBackups(5);
-  return true;
+  const status = typeof o.onStatus === 'function' ? o.onStatus : () => {};
+  lastBackupError = null;
+  if (backupInProgress) {
+    lastBackupError = driveError('backup-busy', 'Já tem um backup acontecendo. Espere ele terminar.');
+    return false;
+  }
+  backupInProgress = true;
+  try {
+    /* Permissão ANTES de montar o backup e logo depois do clique:
+     * janela do Google aberta longe do toque é a que o navegador
+     * bloqueia ou deixa em branco. Com token válido, não pede nada. */
+    if (!o.silent && !driveTokenValid()) {
+      status('Abrindo a janela do Google para pedir a permissão do Drive…');
+      await getDriveAccessToken({ explain: false, onStatus: status });
+    }
+    status('Fazendo backup… juntando suas notas.');
+    const made = await makeBackupPayload(!o.silent);
+    if (!made) {
+      lastBackupError = driveError('backup-cancelled',
+        state.settings.backupEncrypted
+          ? 'Backup cancelado na senha. Nada foi guardado no Drive.'
+          : 'Backup cancelado. Nada foi guardado no Drive.');
+      return false;
+    }
+    const fileName = 'caderno-verde-backup-' + todayIsoLocal() + (made.encrypted ? '-protegido' : '') + '.json';
+    const blob = new Blob([JSON.stringify(made.data)], { type: 'application/json' });
+    status('Fazendo backup… guardando a cópia no seu Drive.');
+    const ref = await tryStoreDriveFile(blob, fileName, 'application/json', 'backup',
+      o.silent ? '' : 'Guardando backup no seu Drive…');
+    if (!ref) {
+      lastBackupError = lastDriveError || driveError('drive-unknown', driveErrorMessage(null));
+      return false;
+    }
+    state.settings.lastBackupAt = nowIso();
+    saveSettings();
+    refreshLastBackupLabels();
+    status('Backup guardado no seu Drive às ' +
+      new Date(state.settings.lastBackupAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + ' ✓');
+    await pruneDriveBackups(5);
+    return true;
+  } catch (e) {
+    lastBackupError = normalizeDriveError(e);
+    return false;
+  } finally {
+    backupInProgress = false;
+  }
 }
 const _backupToGoogleDrive4 = backupToGoogleDrive;
 backupToGoogleDrive = async function () {
@@ -8794,34 +8905,61 @@ backupToGoogleDrive = async function () {
     toast('Entre com o Google primeiro para salvar o backup no seu Drive.');
     return;
   }
-  try {
-    if (await runDriveBackup({})) {
-      toast('☁️ Backup salvo na pasta “Caderno Verde” do seu Google Drive (ficam só as 5 cópias mais recentes).');
-    } else if (!state.settings.backupEncrypted) {
-      toast('Não foi possível salvar no Drive agora. O backup em ZIP continua disponível nas configurações.');
-    }
-  } catch (e) {
-    toast('Não foi possível salvar no Drive agora. O backup em ZIP continua disponível nas configurações.');
+  toast('☁️ Fazendo backup…', null, null, 60000);
+  const ok = await runDriveBackup({
+    onStatus: (msg) => toast('☁️ ' + msg, null, null, 60000)
+  }).catch(() => false);
+  if (ok) {
+    toast('☁️ Backup guardado no seu Drive às ' +
+      new Date(state.settings.lastBackupAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) +
+      ' (ficam só as 5 cópias mais recentes).', null, null, 8000);
+  } else {
+    toast('⚠️ O backup NÃO foi guardado. ' + driveErrorMessage(lastBackupError) +
+      ' O backup em ZIP continua disponível nas configurações.', null, null, 14000);
   }
 };
-function showBackupNotice() {
-  if ($('#backup-notice')) return;
+function showBackupNotice(reason) {
+  const existing = $('#backup-notice');
+  if (existing) {
+    if (reason) {
+      const span = existing.querySelector('.backup-notice-text');
+      if (span) span.textContent = '⚠️ O backup não foi guardado. ' + reason;
+    }
+    return;
+  }
   const bar = document.createElement('div');
   bar.id = 'backup-notice';
   bar.className = 'backup-notice';
   bar.setAttribute('role', 'status');
   const span = document.createElement('span');
-  span.textContent = state.settings.backupEncrypted
-    ? '🔐 Está na hora do backup protegido (ele pede a senha).'
-    : '☁️ Está na hora de guardar uma cópia das notas no seu Drive.';
+  span.className = 'backup-notice-text';
+  span.textContent = reason
+    ? '⚠️ O backup não foi guardado. ' + reason
+    : state.settings.backupEncrypted
+      ? '🔐 Está na hora do backup protegido (ele pede a senha).'
+      : '☁️ Está na hora de guardar uma cópia das notas no seu Drive.';
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'btn-primary btn-small';
   btn.textContent = 'Fazer backup agora';
   btn.addEventListener('click', async () => {
     btn.disabled = true;
-    const ok = await runDriveBackup({}).catch(() => false);
-    if (ok) { bar.remove(); toast('☁️ Backup salvo no seu Google Drive.'); }
-    else { btn.disabled = false; toast('Não deu para salvar agora. Confira a internet e toque de novo.'); }
+    btn.textContent = 'Fazendo backup…';
+    span.textContent = '☁️ Fazendo backup…';
+    const ok = await runDriveBackup({
+      onStatus: (msg) => { span.textContent = '☁️ ' + msg; }
+    }).catch(() => false);
+    if (ok) {
+      const hora = new Date(state.settings.lastBackupAt)
+        .toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      bar.remove();
+      toast('☁️ Backup guardado no seu Drive às ' + hora + ' ✓', null, null, 8000);
+    } else {
+      /* O aviso volta com o motivo — nunca como se nada tivesse
+       * acontecido — e o botão vira "Tentar de novo". */
+      span.textContent = '⚠️ O backup NÃO foi guardado. ' + driveErrorMessage(lastBackupError);
+      btn.disabled = false;
+      btn.textContent = 'Tentar de novo';
+    }
   });
   const close = document.createElement('button');
   close.type = 'button'; close.className = 'btn-ghost btn-small'; close.textContent = 'Depois';
@@ -8839,8 +8977,9 @@ async function maybeAutoBackup() {
   if (state.settings.backupEncrypted) { showBackupNotice(); return; }
   if (driveTokenValid()) {
     const ok = await runDriveBackup({ silent: true }).catch(() => false);
-    if (ok) toast('☁️ Cópia das notas guardada no seu Google Drive.');
-    else showBackupNotice();
+    if (ok) toast('☁️ Backup guardado no seu Drive às ' +
+      new Date(state.settings.lastBackupAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + ' ✓');
+    else showBackupNotice(driveErrorMessage(lastBackupError));
   } else if (driveAuthorizedBefore()) {
     showBackupNotice(); // o Google pode exigir um toque: nunca janela surpresa
   }
@@ -11649,8 +11788,9 @@ maybeAutoBackup = async function () {
   if (state.settings.backupEncrypted) { showBackupNotice(); return; }
   if (driveTokenValid()) {
     const ok = await runDriveBackup({ silent: true }).catch(() => false);
-    if (ok) toast('☁️ Cópia das notas guardada no seu Google Drive.');
-    else showBackupNotice();
+    if (ok) toast('☁️ Backup guardado no seu Drive às ' +
+      new Date(state.settings.lastBackupAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + ' ✓');
+    else showBackupNotice(driveErrorMessage(lastBackupError));
   } else if (driveAuthorizedBefore()) {
     showBackupNotice();
   }
@@ -11699,6 +11839,8 @@ const _runDriveBackup5 = runDriveBackup;
 runDriveBackup = async function (opts) {
   const o = opts || {};
   if (state.mode === 'cloud' && !state.cloudLoaded) {
+    lastBackupError = driveError('backup-loading',
+      'As notas ainda estão carregando da nuvem. Espere alguns segundos e toque de novo.');
     if (!o.silent) toast('Aguarde as notas terminarem de carregar da nuvem e tente o backup de novo.');
     return false; // não marca "feito" nem adia o próximo
   }
@@ -11709,8 +11851,14 @@ runDriveBackup = async function (opts) {
         'O caderno está vazio agora, mas o último backup tinha ' + previous + ' nota(s). ' +
         'Guardar um backup vazio mesmo assim? As cópias antigas do Drive NÃO serão apagadas.',
         { title: 'Backup vazio', okText: 'Guardar mesmo assim', danger: true });
-      if (!ok) return false;
+      if (!ok) {
+        lastBackupError = driveError('backup-cancelled',
+          'Backup vazio cancelado por você. Nada foi guardado; as cópias antigas continuam no Drive.');
+        return false;
+      }
     } else {
+      lastBackupError = driveError('backup-empty',
+        'O caderno está vazio agora, então o backup automático não guardou nada por cima das cópias boas.');
       return false; // automático nunca guarda vazio por cima de caderno cheio
     }
   }
@@ -12376,12 +12524,11 @@ watchServiceWorkerUpdates = function () {
         noticeTimer = setTimeout(showNotice, Math.min(snoozedUntil() - Date.now(), 3600000));
         return;
       }
-      if (editorState.dirty || editorHasFocus()) {
-        // Não interrompe a digitação: tenta de novo em 1 minuto.
-        clearTimeout(noticeTimer);
-        noticeTimer = setTimeout(showNotice, 60000);
-        return;
-      }
+      /* A barrinha não rouba o foco nem interrompe a digitação, então
+       * ela aparece na hora — adiar enquanto o editor estava focado
+       * fazia a versão nova nunca ser anunciada para quem abre o app
+       * e já começa a escrever (foi o que aconteceu no PC). Ao tocar
+       * em atualizar, o rascunho é salvo antes de recarregar. */
       if ($('#sw-update-notice')) return;
       const bar = document.createElement('div');
       bar.id = 'sw-update-notice';
@@ -12430,6 +12577,31 @@ watchServiceWorkerUpdates = function () {
     const check = () => {
       reg.update().catch(() => {});
       if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+    };
+    /* Procurar atualização agora (configurações): ignora o "Depois"
+     * de 24 h e responde com a verdade — versão do servidor x a daqui. */
+    window.__cvCheckForUpdate = async () => {
+      let serverVersion = null;
+      try {
+        const res = await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' });
+        const text = await res.text();
+        const m = text.match(/APP_VERSION\s*=\s*'([^']+)'/);
+        if (m) serverVersion = m[1];
+      } catch (e) { /* sem internet: responde pelo registro local */ }
+      await reg.update().catch(() => {});
+      for (let i = 0; i < 20 && !reg.waiting && reg.installing; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      if (reg.waiting) {
+        try { localStorage.removeItem(SW_SNOOZE_KEY); } catch (e) {}
+        announce(reg.waiting);
+        return { status: 'waiting', serverVersion: serverVersion };
+      }
+      if (serverVersion && serverVersion !== APP_VERSION) {
+        return { status: 'preparing', serverVersion: serverVersion };
+      }
+      if (!serverVersion && !navigator.onLine) return { status: 'offline', serverVersion: null };
+      return { status: 'current', serverVersion: serverVersion || APP_VERSION };
     };
     check();
     setTimeout(check, 5000);
@@ -12652,3 +12824,61 @@ function initRound5() {
   }
 }
 document.addEventListener('DOMContentLoaded', initRound5);
+
+
+/* ---------- versão do app e procurar atualização (configurações) ---------- */
+const _appendSettingsExtras6 = appendSettingsExtras;
+appendSettingsExtras = function (wrap) {
+  _appendSettingsExtras6(wrap);
+  const sec = settingsSection('🔄 Atualização do aplicativo');
+  const info = document.createElement('p');
+  info.className = 'muted';
+  info.textContent = 'Versão atual neste aparelho: ' + APP_VERSION + '.';
+  const last = document.createElement('p');
+  last.className = 'muted last-backup-label';
+  last.textContent = 'Último backup: ' +
+    (state.settings.lastBackupAt ? fmtDateTime(state.settings.lastBackupAt) : 'nunca');
+  const result = document.createElement('p');
+  result.className = 'muted';
+  result.setAttribute('role', 'status');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn-primary btn-block';
+  btn.style.textAlign = 'left';
+  btn.textContent = '🔎 Procurar atualização agora';
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = '🔎 Procurando atualização…';
+    result.textContent = 'Conferindo se há versão nova no servidor…';
+    try {
+      if (!('serviceWorker' in navigator) || typeof window.__cvCheckForUpdate !== 'function') {
+        result.textContent = 'Este navegador não usa o sistema de atualização do aplicativo. ' +
+          'Recarregue a página para pegar a versão mais recente.';
+        return;
+      }
+      const r = await window.__cvCheckForUpdate();
+      if (r.status === 'waiting') {
+        result.textContent = '✨ Tem versão nova pronta' +
+          (r.serverVersion ? ' (' + r.serverVersion + ')' : '') +
+          '. Toque em “Atualizar agora” na barrinha que apareceu embaixo da tela.';
+      } else if (r.status === 'preparing') {
+        result.textContent = '✨ Tem versão nova (' + r.serverVersion + ') sendo preparada. ' +
+          'Espere alguns segundos e toque em procurar de novo.';
+      } else if (r.status === 'offline') {
+        result.textContent = '⚠️ Sem internet para conferir. Conecte e toque de novo.';
+      } else {
+        result.textContent = '✅ Você já está na versão mais recente (' + APP_VERSION + ').';
+      }
+    } catch (e) {
+      result.textContent = '⚠️ Não deu para conferir agora. Confira a internet e toque de novo.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔎 Procurar atualização agora';
+    }
+  });
+  sec.appendChild(info);
+  sec.appendChild(last);
+  sec.appendChild(btn);
+  sec.appendChild(result);
+  wrap.appendChild(sec);
+};

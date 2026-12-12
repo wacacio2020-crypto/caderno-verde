@@ -11,7 +11,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-12-10';
+const APP_VERSION = '2026-12-12-11';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -19,8 +19,8 @@ const CDN_MAX_ENTRIES = 60; // limite simples do cache de bibliotecas
 const ASSETS = [
   './',
   'index.html',
-  'styles.css',
-  'app.js',
+  'styles.css?v=2026-12-12-11',
+  'app.js?v=2026-12-12-11',
   'firebase-config.js',
   'manifest.webmanifest',
   'icon.svg',
@@ -87,22 +87,39 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Arquivos do próprio site: SEMPRE da mesma versão (cache versionado).
-  // Antes a página vinha da rede e o código do cache, misturando versão
-  // nova com velha numa abertura. Agora página e código andam juntos:
-  // a troca de versão acontece inteira, pelo aviso "Atualizar" no app.
-  if (url.origin !== self.location.origin) return;
-  /* Cache da versão é imutável: NÃO grava resposta nova da rede por
-   * cima dele. Antes isso misturava código novo com página velha e
-   * escondia a troca de versão; agora a versão nova entra inteira,
-   * pelo aviso "Atualizar agora" (SKIP_WAITING), e a conferência de
-   * sw.js novo acontece a cada abertura (updateViaCache: 'none'). */
+  // O próprio sw.js nunca vem do cache: é ele que anuncia versão nova.
+  if (url.pathname.endsWith('/sw.js') || url.pathname.endsWith('sw.js')) return;
+
+  // Página (navegação): rede primeiro, sem cache HTTP, para a versão
+  // nova chegar na abertura. A página nova pede styles/app com a
+  // versão dela no endereço (?v=...), então página, código e estilo
+  // andam sempre juntos — nunca mistura versão nova com velha.
+  // Sem internet, cai para a cópia guardada (offline continua abrindo).
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(new Request(event.request.url, { cache: 'no-cache', credentials: 'same-origin' }))
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('index.html', copy)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.open(CACHE_NAME).then((cache) =>
+          cache.match('index.html', { ignoreSearch: true })))
+    );
+    return;
+  }
+
+  // Arquivos do próprio site: cache da versão (endereço com ?v= casa
+  // com a cópia guardada ignorando a parte depois do ?). Arquivo de
+  // versão nova que ainda não está no cache vem da rede e entra nele.
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
+      const cached = await cache.match(event.request, { ignoreSearch: true });
       if (cached) return cached;
       const response = await fetch(event.request);
-      if (response && response.ok && !url.search) {
+      if (response && response.ok) {
         cache.put(event.request, response.clone()).catch(() => {});
       }
       return response;
