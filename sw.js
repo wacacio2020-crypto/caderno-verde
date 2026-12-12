@@ -3,12 +3,14 @@
  * - Bibliotecas de CDN (Firebase, KaTeX, Mermaid, JSZip, html2canvas,
  *   Tesseract): cache em tempo de execução, para abrir offline de verdade.
  * - Dados/login do Firebase NUNCA vão para o cache (só os arquivos .js).
- * - Nova versão: o app avisa "nova versão disponível" e só troca quando a
- *   pessoa toca em atualizar (mensagem SKIP_WAITING).
+ * - Nova versão: página e código sempre da mesma versão (cache
+ *   versionado). O app avisa "nova versão disponível" com lembrete
+ *   gentil e só troca inteira quando a pessoa toca em atualizar
+ *   (mensagem SKIP_WAITING), sem interromper quem está digitando.
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-11-4';
+const APP_VERSION = '2026-12-12-5';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -84,20 +86,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Arquivos do próprio site.
+  // Arquivos do próprio site: SEMPRE da mesma versão (cache versionado).
+  // Antes a página vinha da rede e o código do cache, misturando versão
+  // nova com velha numa abertura. Agora página e código andam juntos:
+  // a troca de versão acontece inteira, pelo aviso "Atualizar" no app.
   if (url.origin !== self.location.origin) return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
       const network = fetch(event.request).then((response) => {
-        if (response && response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        if (response && response.ok && !url.search) {
+          // Atualiza só o cache DESTA versão; a próxima versão tem o dela.
+          // URL com parâmetros (compartilhar/favorito) não entra no cache.
+          cache.put(event.request, response.clone()).catch(() => {});
         }
         return response;
       }).catch(() => cached);
-      // Página principal: rede primeiro (pega atualização), cache de reserva.
-      if (event.request.mode === 'navigate') return network.catch(() => cached);
-      return cached || network;
+      if (cached) {
+        event.waitUntil(network.catch(() => {}));
+        return cached;
+      }
+      return network;
     })
   );
 });

@@ -1,18 +1,26 @@
 rules_version = '2';
 
-// Caderno Verde — Regras do Firestore
-// Cada usuário só lê e escreve os PRÓPRIOS dados, dentro de
-// /users/{userId}/notebooks e /users/{userId}/notes.
-// Sem login, ninguém lê nem escreve nada.
-// Publique com: firebase deploy --only firestore:rules
-// (ou copie e cole no Console do Firebase > Firestore > Regras).
+// Caderno Verde — Regras do Firestore (versão travada no dono)
+// Só a conta do dono (e-mail confirmado abaixo) lê e escreve, e somente
+// nos PRÓPRIOS dados, dentro de /users/{userId}/...
+// Sem login, ninguém lê nem escreve nada. Outras contas Google também
+// não conseguem criar dados neste projeto (não consomem a cota do dono).
+//
+// ATENÇÃO: este arquivo só vale depois de colado e publicado no Console
+// do Firebase (Firestore > Regras > Publish). Veja o passo a passo e
+// como voltar atrás no FIREBASE_SETUP.md, seção "Travar as regras no
+// seu e-mail".
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Dados do usuário dono do documento.
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email == 'wacacio2020@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    // Dados do dono, e somente na pasta dele.
     match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null
-        && request.auth.uid == userId;
+      allow read, write: if isOwner() && request.auth.uid == userId;
     }
     // Todo o resto: negado.
     match /{document=**} {

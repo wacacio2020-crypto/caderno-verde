@@ -171,6 +171,7 @@ function writeDraft() {
     recurrence: $('#note-recurrence').value || null,
     wordGoal: $('#note-goal').value || null,
     reminderAt: $('#note-reminder').value || null,
+    baseUpdatedAt: n.updatedAt || null,
     at: nowIso()
   }), 'o rascunho de emergência');
 }
@@ -313,8 +314,13 @@ function recordVersion(note) {
   const last = list[0];
   if (last && last.contentHtml === note.contentHtml && last.title === note.title) return;
   if (last && (Date.now() - new Date(last.savedAt).getTime()) < 5 * 60 * 1000) return; // no máximo 1 versão a cada 5 min
-  list.unshift({ id: uid(), savedAt: nowIso(), title: note.title || '', contentHtml: note.contentHtml || '', contentText: note.contentText || '' });
-  map[note.id] = list.slice(0, 5); // guarda as 5 versões mais recentes
+  const entry = { id: uid(), savedAt: nowIso(), title: note.title || '', contentHtml: note.contentHtml || '', contentText: note.contentText || '' };
+  if (byteLengthOf(JSON.stringify(entry)) > VERSIONS_LOCAL_MAX_BYTES) {
+    warnVersionsTooBigOnce();
+    return;
+  }
+  list.unshift(entry);
+  map[note.id] = trimVersionsBySize(list.slice(0, 5), VERSIONS_LOCAL_MAX_BYTES);
   saveVersions(map);
 }
 
@@ -581,6 +587,7 @@ function normalizeNote(n) {
     wordGoal: typeof n.wordGoal === 'number' && n.wordGoal > 0 ? n.wordGoal : null,
     reminderAt: n.reminderAt || null, trashedAt: n.trashedAt || null,
     bgColor: /^#[0-9a-f]{6}$/i.test(n.bgColor || '') ? n.bgColor : '',
+    localOnly: !!n.localOnly, syncError: n.syncError || '',
     createdAt: n.createdAt || nowIso(), updatedAt: n.updatedAt || nowIso()
   };
 }
@@ -1032,8 +1039,7 @@ function reorderNotes(draggedId, targetId) {
     const nextOrd = idx * 10;
     if (x.ord !== nextOrd) {
       const patch = { ...x, ord: nextOrd };
-      upsertNote(patch);
-      if (state.mode === 'cloud') saveDoc('notes', patch);
+      saveNotePatch(patch);
     }
   });
   state.sort = 'manual';
@@ -1052,8 +1058,7 @@ function moveNoteByOffset(id, offset) {
 /* Favoritar/fixar direto na nota da lista, sem abrir o editor. */
 function toggleNoteFlag(n, key, label) {
   const patch = { ...n, [key]: !n[key], updatedAt: nowIso() };
-  upsertNote(patch);
-  if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   renderSidebar(); renderList();
   if (state.openNoteId === n.id) {
     updateEditorFlagButtons(patch);
@@ -1406,8 +1411,7 @@ function applyKanbanDrop(n, groupKey) {
     if (groupKey !== 'none') tags.push(KANBAN_TAGS[groupKey]);
     patch.tags = tags;
   }
-  upsertNote(patch);
-  if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   renderAll(); toast('Nota movida no Kanban.');
 }
 
@@ -1437,10 +1441,30 @@ function maybeRestoreDraft(id) {
   const draft = readDraft();
   const n = currentNote();
   if (!draft || !n || draft.noteId !== id || n.isLocked) return;
-  if (new Date(draft.at) <= new Date(n.updatedAt)) { clearDraft(id); return; }
   const ed = $('#note-editor');
   if (!ed || $('#editor-body').classList.contains('hidden')) return;
   if (draft.html === cleanEditorHtml(ed) && draft.title === $('#note-title').value) { clearDraft(id); return; }
+  const draftAt = new Date(draft.at).getTime();
+  const noteAt = new Date(n.updatedAt).getTime();
+  // A nota mudou na nuvem depois que o rascunho nasceu (outro aparelho),
+  // ou o relógio deste aparelho está adiantado: em dúvida, NUNCA
+  // sobrescreve — o rascunho vira uma cópia separada, sem perder nada.
+  const cloudMoved = draft.baseUpdatedAt && draft.baseUpdatedAt !== n.updatedAt;
+  const clockAhead = Number.isFinite(draftAt) && draftAt > Date.now() + 5 * 60 * 1000;
+  if (cloudMoved || clockAhead) {
+    clearDraft(id);
+    const copy = newNote({
+      title: ((draft.title || n.title || 'Sem título') + ' (rascunho recuperado)').slice(0, 140),
+      notebookId: draft.notebookId || n.notebookId,
+      tags: ['rascunho-recuperado'],
+      contentHtml: draft.html || '<p></p>',
+      contentText: plainTextOf(draft.html || '')
+    });
+    toast('↩ A nota mudou em outro aparelho, então guardei seu rascunho como cópia separada: “' +
+      copy.title + '”. Nada foi sobrescrito.', 'Abrir a cópia', () => openNote(copy.id), 12000);
+    return;
+  }
+  if (Number.isFinite(draftAt) && Number.isFinite(noteAt) && draftAt <= noteAt) { clearDraft(id); return; }
   $('#note-title').value = draft.title || '';
   ed.innerHTML = draft.html || '';
   renderRichBlocks(ed);
@@ -1549,7 +1573,7 @@ function renderNoteTags(n) {
     chip.innerHTML = '#' + esc(t) + ' <button type="button" aria-label="Remover tag">✕</button>';
     chip.querySelector('button').addEventListener('click', () => {
       const patch = { ...n, tags: n.tags.filter((x) => x !== t), updatedAt: nowIso() };
-      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      saveNotePatch(patch);
       renderEditor(); renderSidebar();
     });
     wrap.appendChild(chip);
@@ -1587,6 +1611,17 @@ function renderRichBlocks(root) {
   }
 }
 function scheduleSave() {
+  // Conflito aberto: o salvamento automático pausa até a escolha, para
+  // não sobrescrever a versão do outro aparelho. O rascunho acompanha.
+  if (editorState.conflict && editorState.conflict.id === state.openNoteId) {
+    editorState.dirty = true;
+    editorState.noteId = state.openNoteId;
+    clearTimeout(state.saveTimer);
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(writeDraft, 500);
+    setSaveStatus('error');
+    return;
+  }
   setSaveStatus('saving');
   editorState.dirty = true;
   editorState.noteId = state.openNoteId;
@@ -1598,6 +1633,11 @@ function scheduleSave() {
 }
 async function saveOpenNote() {
   const n = currentNote(); if (!n) return;
+  if (editorState.conflict && editorState.conflict.id === n.id) {
+    // Esperando a escolha do conflito: não salva por cima do outro aparelho.
+    writeDraft();
+    return;
+  }
   // Nota com senha ainda bloqueada: não há o que salvar (o editor está oculto).
   if (n.isLocked && decryptedCache[n.id] === undefined) return;
   if (editorState.saving) { editorState.saveQueued = true; return; }
@@ -1638,15 +1678,26 @@ async function saveOpenNote() {
     // Tamanho estimado do documento: acima do limite da nuvem (1 MB),
     // NÃO tenta salvar em silêncio — avisa com clareza e mantém o texto
     // no editor + rascunho de emergência neste aparelho.
-    const approxBytes = JSON.stringify(patch).length;
-    if (state.mode === 'cloud' && approxBytes > 950000) {
+    const approxBytes = noteByteSize(patch);
+    if (state.mode === 'cloud' && approxBytes > NOTE_CLOUD_LIMIT_BYTES) {
+      // Grande demais para a nuvem: fica visível SÓ neste aparelho, com
+      // marca na lista e caminho de saída — nunca some em silêncio.
+      patch.localOnly = true;
+      patch.syncError = 'grande-demais';
+      upsertNote(patch);
+      registerLocalOnlyNote(patch);
+      editorState.dirty = false;
+      editorState.baseUpdatedAt = patch.updatedAt;
       writeDraft();
       setSaveStatus('error');
+      renderSidebar(); renderList();
       toast('⚠️ Esta nota ficou grande demais para a nuvem (' + Math.round(approxBytes / 1024) +
-        ' KB; o limite é cerca de 1 MB por nota), provavelmente por foto ou áudio embutido. ' +
-        'O texto está guardado neste aparelho. Mova os arquivos embutidos para o seu Google Drive (Configurações) ou tire o arquivo grande da nota.');
+        ' KB; o limite é cerca de 1 MB por nota). Ela continua visível só neste aparelho, ' +
+        'com a marca “só neste aparelho”. Divida em partes ou mova fotos/áudios para o seu Google Drive.',
+        'Dividir em partes', () => splitNoteIntoParts(patch.id), 20000);
       return;
     }
+    if (patch.localOnly) { patch.localOnly = false; patch.syncError = ''; unregisterLocalOnlyNote(patch.id); }
     if (state.mode === 'cloud' && approxBytes > 700000) {
       toast('Atenção: esta nota está grande (' + Math.round(approxBytes / 1024) +
         ' KB) e perto do limite da nuvem. Fotos e áudios novos vão para a pasta Caderno Verde do seu Google Drive.');
@@ -1706,18 +1757,18 @@ function exportMarkdown(n) {
 function toggleFlag(key, label) {
   const n = currentNote(); if (!n) return;
   const patch = { ...n, [key]: !n[key], updatedAt: nowIso() };
-  upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   renderAll(); toast(label + (patch[key] ? ' ativado.' : ' desativado.'));
 }
 function trashNote(n) {
   const patch = { ...n, trashedAt: nowIso(), updatedAt: nowIso() };
-  upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   state.openNoteId = null; renderAll();
   toast('Nota movida para a lixeira.', 'Desfazer', () => undoTrash([n.id]), 7000);
 }
 function restoreNote(n) {
   const patch = { ...n, trashedAt: null, updatedAt: nowIso() };
-  upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   renderAll(); toast('Nota restaurada da lixeira.');
 }
 async function deleteForever(n) {
@@ -1728,7 +1779,7 @@ async function deleteForever(n) {
 }
 function archiveNote(n) {
   const patch = { ...n, isArchived: !n.isArchived, updatedAt: nowIso() };
-  upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+  saveNotePatch(patch);
   if (patch.isArchived) state.openNoteId = null;
   renderAll(); toast(patch.isArchived ? 'Nota arquivada.' : 'Nota desarquivada.');
 }
@@ -1964,7 +2015,7 @@ function openNotebookModal(nb) {
     if (!(await appConfirm('Excluir o caderno "' + nb.name + '"? As notas dele vão para a Caixa de entrada.', { title: 'Excluir caderno', okText: 'Excluir caderno', danger: true }))) return;
     state.notes.filter((n) => n.notebookId === nb.id).forEach((n) => {
       const p = { ...n, notebookId: null, updatedAt: nowIso() };
-      upsertNote(p); if (state.mode === 'cloud') saveDoc('notes', p);
+      saveNotePatch(p);
     });
     state.notebooks.filter((x) => x.parentId === nb.id).forEach((child) => {
       const p = { ...child, parentId: null, updatedAt: nowIso() };
@@ -2024,8 +2075,7 @@ function openMoveModal(ids) {
       notes.forEach((x) => {
         const fresh = state.notes.find((y) => y.id === x.id) || x;
         const patch = { ...fresh, notebookId: t.id, updatedAt: nowIso() };
-        upsertNote(patch);
-        if (state.mode === 'cloud') saveDoc('notes', patch); else persist();
+        saveNotePatch(patch);
       });
       closeModal();
       if (batch) state.selectedIds = []; // mantém o modo de seleção ligado
@@ -2181,7 +2231,7 @@ function openTagsModal() {
       state.notes.forEach((n) => {
         if ((n.tags || []).includes(t)) {
           const patch = { ...n, tags: n.tags.map((x) => (x === t ? next : x)), updatedAt: nowIso() };
-          upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+          saveNotePatch(patch);
         }
       });
       closeModal(); renderAll(); toast('Etiqueta renomeada em todas as notas.');
@@ -2193,7 +2243,7 @@ function openTagsModal() {
       state.notes.forEach((n) => {
         if ((n.tags || []).includes(t)) {
           const patch = { ...n, tags: n.tags.filter((x) => x !== t), updatedAt: nowIso() };
-          upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+          saveNotePatch(patch);
         }
       });
       closeModal(); renderAll(); toast('Etiqueta removida de todas as notas.');
@@ -2219,7 +2269,7 @@ function openVersionsModal() {
       recordVersion(currentNote());
       const patch = { ...n, title: v.title, contentHtml: v.contentHtml, contentText: v.contentText, updatedAt: nowIso() };
       delete decryptedCache[n.id];
-      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      saveNotePatch(patch);
       closeModal(); renderAll(); toast('Versão restaurada.');
     });
     item.appendChild(btn);
@@ -2241,7 +2291,7 @@ async function openLockModal() {
         const plain = await decryptHtml(n.contentHtml, pw);
         const patch = { ...n, isLocked: false, contentHtml: plain, contentText: plainTextOf(plain), updatedAt: nowIso() };
         delete notePasswords[n.id]; delete decryptedCache[n.id];
-        upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        saveNotePatch(patch);
         closeModal(); renderAll(); toast('Senha removida da nota.');
       } catch (e) { toast('Senha incorreta.'); }
     });
@@ -2267,7 +2317,7 @@ async function openLockModal() {
         deleteCloudVersions(n.id);
         notePasswords[n.id] = pw; decryptedCache[n.id] = html;
         const patch = { ...n, isLocked: true, contentHtml: enc, contentText: '🔒 Nota protegida por senha', updatedAt: nowIso() };
-        upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+        saveNotePatch(patch);
         closeModal(); renderAll(); toast('Nota protegida com senha.');
       } catch (e) { toast('Não foi possível criptografar a nota neste navegador.'); }
     });
@@ -2733,7 +2783,7 @@ function bindEvents() {
     const tag = e.target.value.trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-');
     if (tag && !(n.tags || []).includes(tag)) {
       const patch = { ...n, tags: [...(n.tags || []), tag], updatedAt: nowIso() };
-      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      saveNotePatch(patch);
       renderEditor(); renderSidebar();
     }
     e.target.value = '';
@@ -2783,14 +2833,7 @@ function bindEvents() {
   $('#btn-trash').addEventListener('click', () => { const n = currentNote(); if (n) trashNote(n); });
   $('#btn-restore').addEventListener('click', () => { const n = currentNote(); if (n) restoreNote(n); });
   $('#btn-delete-forever').addEventListener('click', () => { const n = currentNote(); if (n) deleteForever(n); });
-  $('#btn-empty-trash').addEventListener('click', async () => {
-    if (!(await appConfirm('Esvaziar a lixeira? Todas as notas da lixeira serão excluídas para sempre.', { title: 'Esvaziar a lixeira', okText: 'Esvaziar', danger: true }))) return;
-    const trashed = trashedNotes();
-    trashed.forEach((n) => { if (state.mode === 'cloud') deleteDoc('notes', n.id); });
-    state.notes = state.notes.filter((n) => !n.trashedAt);
-    if (state.mode === 'local') persist();
-    renderAll(); toast('Lixeira esvaziada.');
-  });
+  $('#btn-empty-trash').addEventListener('click', () => emptyTrashForever());
   $('#btn-backup').addEventListener('click', exportBackupZip);
   $('#btn-graph').addEventListener('click', openGraphModal);
   $('#btn-import').addEventListener('click', () => $('#import-file').click());
@@ -6286,9 +6329,16 @@ openModal = function (title, bodyEl, wide) {
   _openModal(title, bodyEl, wide);
   if (!modalPushed) { pushHistoryState({ modal: true }); modalPushed = true; }
   const box = $('.modal-box');
-  const focusables = box.querySelectorAll('button, input, select, textarea, [tabindex]');
+  const focusables = Array.from(box.querySelectorAll('button, input, select, textarea, [tabindex]'))
+    .filter((el) => el.id !== 'modal-close');
   const first = box.querySelector('input, select, textarea') || focusables[0];
-  if (first) setTimeout(() => first.focus(), 40);
+  // Não rouba o foco se quem abriu a janela já colocou o foco num botão
+  // dela (ex.: diálogo perigoso nasce no Cancelar, não no ✕ nem no OK).
+  if (first) setTimeout(() => {
+    if (!box.contains(document.activeElement) || document.activeElement === document.body) {
+      first.focus();
+    }
+  }, 40);
 };
 const _closeModal = closeModal;
 closeModal = function (fromPop) {
@@ -7261,7 +7311,7 @@ openVersionsModal = async function () {
       const patch = { ...n, title: v.title, contentHtml: v.contentHtml, contentText: v.contentText, updatedAt: nowIso() };
       delete decryptedCache[n.id];
       editorState.dirty = false;
-      upsertNote(patch); if (state.mode === 'cloud') saveDoc('notes', patch);
+      saveNotePatch(patch);
       closeModal(); renderAll(); toast('Versão restaurada.');
     });
     const compareBtn = document.createElement('button');
@@ -8153,9 +8203,8 @@ appendSettingsExtras = function (wrap) {
   bioNote.innerHTML += '<p class="muted">O PIN e a digital protegem <strong>este aparelho</strong>: ' +
     'quem pega seu celular desbloqueado não abre o caderno sem eles. ' +
     (bioData && bioData.prf
-      ? 'Neste aparelho a proteção é reforçada: o segredo nasce da sua digital e não fica guardado. '
-      : 'Neste aparelho, o segredo da digital fica guardado no próprio aparelho (limitação do navegador); ' +
-        'alguém com acesso técnico total ao aparelho poderia contorná-lo. ') +
+      ? 'Neste aparelho a proteção é reforçada: o segredo que guarda as senhas lembradas nasce da sua digital, não fica guardado e só existe na memória enquanto o app está aberto. '
+      : 'Neste aparelho a digital destrava o PIN, mas o navegador não oferece a proteção reforçada (PRF): por isso o Caderno Verde NÃO guarda senha de nota lembrada aqui — você digita a senha da nota quando precisar. ') +
     'As <strong>notas com senha</strong> são diferentes: elas são criptografadas de verdade e só abrem ' +
     'com a senha, em qualquer aparelho — e sem recuperação se você esquecer. ' +
     'Esquecer o PIN: no modo nuvem, só removemos depois de confirmar seu login Google; ' +
@@ -8333,7 +8382,9 @@ function appDialog(message, opts) {
     openModal(o.title || 'Caderno Verde', wrap);
     const modal = $('#modal-overlay');
     if (modal) modal.dataset.dialogResolve = '1';
-    setTimeout(() => { if (input) { input.focus(); input.select(); } else ok.focus(); }, 30);
+    // Ação perigosa nasce com o foco no Cancelar: Enter/Espaço distraído
+    // não confirma exclusão. Nas outras, foco no botão principal.
+    setTimeout(() => { if (input) { input.focus(); input.select(); } else if (o.danger) cancel.focus(); else ok.focus(); }, 30);
     // Fechar pelo ✕/fundo/Esc resolve como cancelamento.
     const check = setInterval(() => {
       if (!done && modal && modal.classList.contains('hidden')) {
@@ -9451,8 +9502,9 @@ async function openDriveHealthModal() {
       'Só enxergamos arquivos criados pelo app; o resto do seu Drive não aparece aqui.</p>';
     if (!missing.length) {
       wrap.innerHTML += '<p>✅ Todas as referências das notas encontram o arquivo no Drive.</p>';
-      return;
     }
+    appendDriveOrphanCleanup(wrap, files, refs);
+    if (!missing.length) return;
     const h = document.createElement('h3');
     h.textContent = '⚠️ ' + missing.length + ' referência(s) sem arquivo no Drive';
     wrap.appendChild(h);
@@ -9959,7 +10011,8 @@ function scheduleRenderAll() {
  * vez por versão da nota, em vez de normalizar tudo a cada tecla. */
 const searchIndex = new Map();
 function searchEntry(n) {
-  const key = [n.updatedAt, n.title, (n.tags || []).join(','), (n.contentText || '').length,
+  const key = [n.updatedAt, n.title, (n.tags || []).join(','),
+    simpleHash((n.contentText || '') + '|' + (n.title || '')),
     n.isLocked ? '1' : '0'].join('|');
   const cached = searchIndex.get(n.id);
   if (cached && cached.key === key) return cached;
@@ -9985,3 +10038,1763 @@ noteMatchesParsed = function (n, parsed) {
     priority: parsed.priority, before: parsed.before, after: parsed.after
   });
 };
+
+/* =====================================================================
+ * QUINTA LEVA — correções da análise cuidadosa (2026-12-12)
+ * Backup seguro, conflito que pausa, digital sem segredo guardado,
+ * backup completo/conferido/restauração com prévia, excluir de verdade,
+ * migração que não desiste, nota grande visível só neste aparelho,
+ * versões com limite de tamanho, SW coerente, favorito do navegador e
+ * barra de formatação acima do teclado. Sem remover função nenhuma.
+ * ===================================================================== */
+const NOTE_CLOUD_LIMIT_BYTES = 950000; // margem sob o limite de 1 MB do Firestore
+const VERSIONS_LOCAL_MAX_BYTES = 400000;
+const VERSIONS_CLOUD_MAX_BYTES = 800000;
+function byteLengthOf(text) {
+  const s = String(text || '');
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
+  return unescape(encodeURIComponent(s)).length;
+}
+function noteByteSize(note) {
+  try { return byteLengthOf(JSON.stringify(note || {})) + 200; } catch (e) { return 0; }
+}
+function simpleHash(text) {
+  const s = String(text || '');
+  let h1 = 0xdeadbeef ^ s.length;
+  let h2 = 0x41c6ce57 ^ s.length;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+function trimVersionsBySize(list, maxBytes) {
+  const out = [];
+  let total = 0;
+  (list || []).forEach((v) => {
+    const size = byteLengthOf(JSON.stringify(v));
+    if (total + size <= maxBytes) { out.push(v); total += size; }
+  });
+  return out;
+}
+let versionsTooBigWarned = false;
+function warnVersionsTooBigOnce() {
+  if (versionsTooBigWarned) return;
+  versionsTooBigWarned = true;
+  toast('⚠️ Esta nota é grande demais para guardar histórico de versões com segurança. ' +
+    'A nota continua salvando normalmente; só o histórico dela fica pausado até ela diminuir.');
+}
+function splitTextByBytes(text, maxBytes) {
+  const s = String(text || '');
+  const parts = [];
+  let start = 0;
+  while (start < s.length) {
+    let end = Math.min(s.length, start + maxBytes);
+    while (end > start && byteLengthOf(s.slice(start, end)) > maxBytes) {
+      end = start + Math.max(1, Math.floor((end - start) * 0.9));
+    }
+    if (end < s.length) {
+      const cut = s.lastIndexOf('\n', end);
+      if (cut > start + maxBytes * 0.5) end = cut + 1;
+    }
+    parts.push(s.slice(start, end));
+    start = end;
+  }
+  return parts.length ? parts : [''];
+}
+function splitHtmlByBytes(html, maxBytes) {
+  const limit = maxBytes || 700000;
+  const div = document.createElement('div');
+  div.innerHTML = html || '<p></p>';
+  const blocks = [];
+  Array.from(div.childNodes).forEach((node) => {
+    const block = node.nodeType === 3
+      ? '<p>' + esc(node.textContent) + '</p>'
+      : (node.outerHTML || '');
+    if (!block.trim()) return;
+    if (byteLengthOf(block) <= limit) { blocks.push(block); return; }
+    // Bloco único gigante: divide pelo texto, em parágrafos.
+    splitTextByBytes(node.textContent || '', Math.floor(limit * 0.8)).forEach((chunk) => {
+      blocks.push('<p>' + esc(chunk).replace(/\n/g, '<br>') + '</p>');
+    });
+  });
+  const parts = [];
+  let current = '';
+  blocks.forEach((block) => {
+    if (current && byteLengthOf(current + block) > limit) {
+      parts.push(current);
+      current = block;
+    } else {
+      current += block;
+    }
+  });
+  if (current) parts.push(current);
+  return parts.length ? parts : ['<p></p>'];
+}
+
+/* ---------- nota grande demais: visível só neste aparelho ---------- */
+const LOCAL_ONLY_KEY = 'caderno-verde-local-only-v1:';
+function localOnlyStorageKey() {
+  return LOCAL_ONLY_KEY + ((state.user && state.user.uid) || 'sem-login');
+}
+let localOnlyCache = null;
+let localOnlyCacheKey = '';
+function loadLocalOnlyNotes() {
+  const key = localOnlyStorageKey();
+  if (localOnlyCache && localOnlyCacheKey === key) return localOnlyCache;
+  try {
+    const list = JSON.parse(localStorage.getItem(key) || '[]');
+    localOnlyCache = Array.isArray(list) ? list : [];
+  } catch (e) { localOnlyCache = []; }
+  localOnlyCacheKey = key;
+  return localOnlyCache;
+}
+function saveLocalOnlyNotes(list) {
+  localOnlyCache = list;
+  localOnlyCacheKey = localOnlyStorageKey();
+  safeSetItem(localOnlyStorageKey(), JSON.stringify(list), 'as notas só deste aparelho');
+}
+function registerLocalOnlyNote(note) {
+  if (!note || !note.id) return;
+  const list = loadLocalOnlyNotes().filter((n) => n.id !== note.id);
+  list.unshift(normalizeNote({ ...note, localOnly: true }));
+  saveLocalOnlyNotes(list);
+}
+function unregisterLocalOnlyNote(noteId) {
+  const list = loadLocalOnlyNotes();
+  const next = list.filter((n) => n.id !== noteId);
+  if (next.length !== list.length) saveLocalOnlyNotes(next);
+}
+function mergeLocalOnlyNotes() {
+  if (state.mode !== 'cloud') return;
+  loadLocalOnlyNotes().forEach((saved) => {
+    const note = normalizeNote({ ...saved, localOnly: true });
+    const i = state.notes.findIndex((n) => n.id === note.id);
+    if (i >= 0) {
+      // A cópia deste aparelho é a mais nova (a da nuvem não coube).
+      if (state.notes[i].localOnly ||
+          new Date(note.updatedAt) >= new Date(state.notes[i].updatedAt)) {
+        state.notes[i] = note;
+      }
+    } else {
+      state.notes.unshift(note);
+    }
+  });
+}
+const localOnlyWarned = new Set();
+function markNoteLocalOnly(note, silent) {
+  const patch = { ...note, localOnly: true, syncError: 'grande-demais' };
+  upsertNote(patch);
+  registerLocalOnlyNote(patch);
+  if (!silent && !localOnlyWarned.has(note.id)) {
+    localOnlyWarned.add(note.id);
+    toast('⚠️ “' + (note.title || 'Sem título') + '” é grande demais para a nuvem (limite de 1 MB por nota). ' +
+      'Ela fica visível só neste aparelho, com a marca “só neste aparelho” — não some ao recarregar. ' +
+      'Divida em partes para sincronizar.', 'Dividir em partes', () => splitNoteIntoParts(note.id), 20000);
+  }
+  return patch;
+}
+async function splitNoteIntoParts(noteId) {
+  const n = state.notes.find((x) => x.id === noteId) || currentNote();
+  if (!n) return;
+  if (n.isLocked) {
+    toast('Nota com senha: desbloqueie primeiro para dividir. Ou tire arquivos embutidos dela.');
+    return;
+  }
+  const html = (state.openNoteId === n.id && $('#note-editor'))
+    ? cleanEditorHtml($('#note-editor')) : (n.contentHtml || '');
+  const parts = splitHtmlByBytes(html, 650000);
+  if (parts.length < 2) {
+    toast('Não deu para dividir esta nota em partes menores. Tire fotos/áudios embutidos ou exporte a nota.');
+    return;
+  }
+  const ok = await appConfirm(
+    'Dividir “' + (n.title || 'Sem título') + '” em ' + parts.length + ' notas menores? ' +
+    'As partes sincronizam na nuvem e a nota original vai para a lixeira (dá para desfazer por lá).',
+    { title: 'Dividir nota grande', okText: 'Dividir em ' + parts.length + ' partes' });
+  if (!ok) return;
+  const created = parts.map((partHtml, i) => newNote({
+    title: ((n.title || 'Sem título') + ' (parte ' + (i + 1) + ' de ' + parts.length + ')').slice(0, 140),
+    notebookId: n.notebookId,
+    tags: [...(n.tags || [])],
+    contentHtml: partHtml,
+    contentText: plainTextOf(partHtml),
+    priority: n.priority, dueDate: n.dueDate
+  }));
+  saveNotePatch({ ...n, trashedAt: nowIso(), updatedAt: nowIso() });
+  renderAll();
+  toast('Nota dividida em ' + created.length + ' partes que sincronizam. A original está na lixeira.');
+  if (created[0]) openNote(created[0].id);
+}
+/* Escolha quando uma importação traz nota acima do limite da nuvem. */
+function chooseOversizeAction(oversize) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<p>⚠️ <strong>' + oversize.length + ' nota(s)</strong> passa(m) do limite da nuvem ' +
+      '(1 MB por nota):</p>' +
+      oversize.slice(0, 8).map((n) => '<p class="dup-note">📄 <strong>' +
+        esc(n.title || 'Sem título') + '</strong> <span class="muted">(' +
+        esc(fmtBytes(noteByteSize(n))) + ')</span></p>').join('') +
+      (oversize.length > 8 ? '<p class="muted">…e mais ' + (oversize.length - 8) + '.</p>' : '') +
+      '<p class="muted">Dividir cria notas menores que sincronizam. Manter só neste aparelho ' +
+      'deixa a nota visível aqui, com marca, sem sincronizar. Não importar descarta só essas.</p>';
+    const row = document.createElement('div');
+    row.className = 'app-dialog-actions';
+    let done = false;
+    const finish = (value) => { if (!done) { done = true; closeModal(); resolve(value); } };
+    [['Dividir em partes', 'btn-primary', 'split'],
+     ['Manter só neste aparelho', 'btn-ghost', 'local'],
+     ['Não importar essas', 'btn-ghost', 'skip']].forEach(([label, cls, value]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = cls; b.textContent = label;
+      b.addEventListener('click', () => finish(value));
+      row.appendChild(b);
+    });
+    wrap.appendChild(row);
+    openModal('Nota grande demais para a nuvem', wrap, true);
+    const check = setInterval(() => {
+      if (!done && $('#modal-overlay').classList.contains('hidden')) {
+        clearInterval(check);
+        done = true;
+        resolve('local'); // fechar sem escolher: nada se perde
+      }
+      if (done) clearInterval(check);
+    }, 200);
+  });
+}
+/* saveDoc com rede de segurança: nota acima do limite nunca é enviada
+ * para falhar em silêncio — vira "só neste aparelho", visível e marcada. */
+const _saveDoc5 = saveDoc;
+saveDoc = async function (col, doc) {
+  if (col === 'notes' && state.mode === 'cloud' && doc && doc.id) {
+    const existing = state.notes.find((x) => x.id === doc.id);
+    const full = existing ? { ...existing, ...doc } : doc;
+    if (doc.localOnly || full.localOnly || noteByteSize(full) > NOTE_CLOUD_LIMIT_BYTES) {
+      if (noteByteSize(full) > NOTE_CLOUD_LIMIT_BYTES || doc.localOnly) {
+        markNoteLocalOnly(full);
+        setSaveStatus('error');
+        return;
+      }
+    }
+    setSaveStatus('pending');
+    userCollections().notes.doc(String(doc.id)).set(cleanDoc(doc), { merge: true })
+      .then(() => {
+        if (existing && existing.localOnly) unregisterLocalOnlyNote(doc.id);
+        if (!state.pendingWrites) setSaveStatus('saved');
+      })
+      .catch((e) => {
+        setSaveStatus('error');
+        console.error('Erro ao salvar na nuvem:', e);
+        if (e && e.code === 'invalid-argument') {
+          markNoteLocalOnly(full);
+          renderSidebar(); renderList();
+        } else {
+          toast('⚠️ Não foi possível salvar na nuvem agora. O texto continua neste aparelho e será enviado quando der.');
+        }
+      });
+    return;
+  }
+  return _saveDoc5(col, doc);
+};
+const _renderAll5 = renderAll;
+renderAll = function () {
+  mergeLocalOnlyNotes();
+  _renderAll5();
+};
+const _scheduleRenderAll5 = scheduleRenderAll;
+scheduleRenderAll = function () {
+  mergeLocalOnlyNotes();
+  _scheduleRenderAll5();
+};
+const _noteListItem5 = noteListItem;
+noteListItem = function (n, opts) {
+  const li = _noteListItem5(n, opts);
+  if (n && n.localOnly) {
+    const badge = document.createElement('span');
+    badge.className = 'local-only-badge';
+    badge.textContent = '📱 só neste aparelho';
+    badge.title = 'Grande demais para a nuvem: não sincroniza. Divida em partes para sincronizar.';
+    li.appendChild(badge);
+  }
+  return li;
+};
+
+/* ---------- conflito: pausa o autosave e guarda o lado não escolhido ---------- */
+const _showConflictBanner5 = showConflictBanner;
+showConflictBanner = function () {
+  clearTimeout(state.saveTimer); // nada salva por cima enquanto espera a escolha
+  _showConflictBanner5();
+  setSaveStatus('error');
+};
+async function forceRecordVersion(note, label) {
+  if (!note || !note.id) return;
+  if (note.isLocked) {
+    // Versão de nota com senha nunca guarda texto legível: vira cópia
+    // criptografada separada (o conteúdo já vem criptografado).
+    newNote({
+      title: ((note.title || 'Sem título') + ' (' + (label || 'versão do conflito') + ')').slice(0, 140),
+      notebookId: note.notebookId, tags: [...(note.tags || []), 'conflito'],
+      contentHtml: note.contentHtml, contentText: '🔒 Nota protegida por senha',
+      isLocked: true
+    });
+    return;
+  }
+  const entry = {
+    id: uid(), savedAt: nowIso(),
+    title: note.title || '', contentHtml: note.contentHtml || '',
+    contentText: note.contentText || '', note: label || 'conflito entre aparelhos'
+  };
+  if (byteLengthOf(JSON.stringify(entry)) <= VERSIONS_LOCAL_MAX_BYTES) {
+    const map = loadVersions();
+    const list = Array.isArray(map[note.id]) ? map[note.id] : [];
+    list.unshift(entry);
+    map[note.id] = trimVersionsBySize(list.slice(0, 5), VERSIONS_LOCAL_MAX_BYTES);
+    saveVersions(map);
+  }
+  if (state.mode === 'cloud' && db && state.user) {
+    try {
+      const ref = db.collection('users').doc(state.user.uid).collection('versions').doc(note.id);
+      const doc = await ref.get();
+      const list = doc.exists && Array.isArray(doc.data().list) ? doc.data().list : [];
+      list.unshift(entry);
+      await ref.set({
+        list: trimVersionsBySize(list.slice(0, 10), VERSIONS_CLOUD_MAX_BYTES),
+        updatedAt: nowIso()
+      });
+    } catch (e) { console.warn('Versão do conflito na nuvem:', e && e.code); }
+  }
+}
+resolveConflict = async function (keepMine) {
+  const incoming = editorState.conflict;
+  if (!incoming) { hideConflictBanner(); return; }
+  const mineTitle = $('#note-title') ? $('#note-title').value.trim() : '';
+  const mineHtml = $('#note-editor') ? cleanEditorHtml($('#note-editor')) : '';
+  editorState.conflict = null;
+  hideConflictBanner();
+  if (keepMine) {
+    // A versão do outro aparelho fica guardada no histórico.
+    await forceRecordVersion(incoming, 'versão do outro aparelho');
+    editorState.baseUpdatedAt = incoming.updatedAt;
+    editorState.dirty = true;
+    await saveOpenNote();
+    toast('Sua versão foi mantida e salva. A do outro aparelho ficou no histórico de versões.');
+  } else {
+    // A minha versão fica guardada antes de carregar a outra.
+    const current = state.notes.find((x) => x.id === incoming.id);
+    if (current && current.isLocked && notePasswords[incoming.id]) {
+      try {
+        const enc = await encryptHtml(mineHtml, notePasswords[incoming.id]);
+        await forceRecordVersion({ ...current, title: mineTitle, contentHtml: enc }, 'minha versão do conflito');
+      } catch (e) { /* sem cópia, mas a escolha do usuário vale */ }
+    } else if (current) {
+      await forceRecordVersion(
+        { ...current, title: mineTitle, contentHtml: mineHtml, contentText: plainTextOf(mineHtml) },
+        'minha versão do conflito');
+    }
+    const i = state.notes.findIndex((x) => x.id === incoming.id);
+    if (i >= 0) state.notes[i] = incoming; else state.notes.unshift(incoming);
+    editorState.dirty = false;
+    editorState.baseUpdatedAt = incoming.updatedAt;
+    clearDraft(incoming.id);
+    delete decryptedCache[incoming.id];
+    renderAll();
+    toast('Versão do outro aparelho carregada. A sua ficou no histórico de versões.');
+  }
+};
+
+/* ---------- histórico de versões na nuvem com limite de tamanho ---------- */
+recordCloudVersion = function (note) {
+  if (state.mode !== 'cloud' || !db || !state.user || !note || note.isLocked) return;
+  clearTimeout(cloudVersionTimers[note.id]);
+  cloudVersionTimers[note.id] = setTimeout(async () => {
+    try {
+      const entry = {
+        id: uid(), savedAt: nowIso(), title: note.title || '',
+        contentHtml: note.contentHtml || '', contentText: note.contentText || ''
+      };
+      if (byteLengthOf(JSON.stringify(entry)) > VERSIONS_CLOUD_MAX_BYTES) {
+        warnVersionsTooBigOnce();
+        return;
+      }
+      const ref = db.collection('users').doc(state.user.uid).collection('versions').doc(note.id);
+      const doc = await ref.get();
+      const list = doc.exists && Array.isArray(doc.data().list) ? doc.data().list : [];
+      const last = list[0];
+      if (last && last.contentHtml === note.contentHtml && last.title === note.title) return;
+      if (last && (Date.now() - new Date(last.savedAt).getTime()) < 5 * 60 * 1000) return;
+      list.unshift(entry);
+      await ref.set({
+        list: trimVersionsBySize(list.slice(0, 10), VERSIONS_CLOUD_MAX_BYTES),
+        updatedAt: nowIso()
+      });
+    } catch (e) {
+      console.warn('Versão na nuvem indisponível:', e && e.code);
+      if (e && e.code === 'invalid-argument') warnVersionsTooBigOnce();
+    }
+  }, 1500);
+};
+
+/* ---------- digital sem segredo guardado (só PRF, só em memória) ---------- */
+let prfSecretMemory = null; // nunca vai para o armazenamento
+function migrateLegacyBiometricSecret() {
+  const data = webAuthnData();
+  if (!data || !data.deviceSecret) return false;
+  const hadRemembered = !!(data.notePasswords && Object.keys(data.notePasswords).length);
+  delete data.deviceSecret;
+  if (!data.prf) {
+    // Sem PRF, as senhas lembradas eram abertas pelo segredo guardado:
+    // apaga os dois. A digital continua destravando o PIN.
+    data.notePasswords = {};
+    saveWebAuthnData(data);
+    if (hadRemembered) {
+      setTimeout(() => toast('🔐 Segurança reforçada: apaguei as senhas de nota lembradas neste aparelho, ' +
+        'porque aqui a digital não oferece a proteção reforçada. Você digita a senha da nota quando precisar; ' +
+        'as notas com senha continuam criptografadas como antes.', null, null, 14000), 1200);
+    }
+  } else {
+    // Com PRF, as senhas lembradas continuam: só o segredo guardado sai.
+    saveWebAuthnData(data);
+  }
+  return true;
+}
+registerBiometric = async function () {
+  if (!(await biometricAvailable())) {
+    toast('Este aparelho/navegador não tem desbloqueio por digital ou rosto.');
+    return false;
+  }
+  try {
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'Caderno Verde' },
+        user: {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          name: (state.user && state.user.email) || 'caderno-verde',
+          displayName: (state.user && state.user.name) || 'Caderno Verde'
+        },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+        timeout: 60000,
+        extensions: { prf: {} }
+      }
+    });
+    const data = webAuthnData() || {};
+    data.credentialId = b64encode(new Uint8Array(cred.rawId));
+    delete data.deviceSecret; // segredo nunca fica guardado
+    const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+    data.prf = false;
+    delete data.prfSalt;
+    if (ext.prf && ext.prf.enabled) {
+      data.prfSalt = b64encode(crypto.getRandomValues(new Uint8Array(32)));
+      const secret = await prfSecret(data.credentialId, data.prfSalt);
+      if (secret) {
+        data.prf = true;
+        prfSecretMemory = secret;
+        data.notePasswords = {}; // segredo novo: lembradas antigas não abrem mais
+      } else {
+        delete data.prfSalt;
+      }
+    }
+    if (!data.prf) data.notePasswords = {};
+    saveWebAuthnData(data);
+    toast(data.prf
+      ? 'Digital/rosto ativado com proteção reforçada: o segredo nasce da sua digital e não fica guardado.'
+      : 'Digital/rosto ativado para destravar o PIN. Neste aparelho o navegador não oferece a proteção ' +
+        'reforçada, então senhas de nota não ficam lembradas aqui — você digita a senha quando precisar.');
+    refreshBiometricButtons();
+    return true;
+  } catch (e) {
+    toast('Não foi possível ativar a digital/rosto neste aparelho.');
+    return false;
+  }
+};
+verifyBiometric = async function () {
+  const data = webAuthnData();
+  if (!data || !data.credentialId) return false;
+  if (data.prf && data.prfSalt) {
+    const secret = await prfSecret(data.credentialId, data.prfSalt);
+    if (!secret) return false;
+    prfSecretMemory = secret; // só em memória, enquanto o app está aberto
+    return true;
+  }
+  try {
+    await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: 'public-key', id: b64decode(data.credentialId) }],
+        userVerification: 'required',
+        timeout: 60000
+      }
+    });
+    return true;
+  } catch (e) { return false; }
+};
+rememberNotePassword = async function (noteId, password) {
+  const data = webAuthnData();
+  if (!data || !data.credentialId) return;
+  if (!data.prf || !data.prfSalt) {
+    // Sem PRF não existe lembrar protegido de verdade: não guarda nada.
+    return;
+  }
+  try {
+    const secret = prfSecretMemory || await prfSecret(data.credentialId, data.prfSalt);
+    if (!secret) return;
+    prfSecretMemory = secret;
+    const enc = await encryptHtml(password, secret);
+    data.notePasswords = data.notePasswords || {};
+    data.notePasswords[noteId] = enc;
+    delete data.deviceSecret;
+    saveWebAuthnData(data);
+  } catch (e) {}
+};
+recallNotePassword = async function (noteId) {
+  const data = webAuthnData();
+  if (!data || !data.notePasswords || !data.notePasswords[noteId]) return null;
+  if (!data.prf || !data.prfSalt) return null;
+  try {
+    const secret = prfSecretMemory || await prfSecret(data.credentialId, data.prfSalt);
+    if (!secret) return null;
+    prfSecretMemory = secret;
+    return await decryptHtml(data.notePasswords[noteId], secret);
+  } catch (e) { return null; }
+};
+const _refreshBiometricButtons5 = refreshBiometricButtons;
+refreshBiometricButtons = async function () {
+  await _refreshBiometricButtons5();
+  const data = webAuthnData();
+  const noteBtn = $('#btn-unlock-biometric');
+  // Botão de desbloquear nota com digital só onde há proteção reforçada.
+  if (noteBtn && !(data && data.prf)) noteBtn.classList.add('hidden');
+};
+function forgetRememberedPassword(noteId) {
+  const data = webAuthnData();
+  if (data && data.notePasswords && data.notePasswords[noteId]) {
+    delete data.notePasswords[noteId];
+    saveWebAuthnData(data);
+  }
+  delete notePasswords[noteId];
+  delete decryptedCache[noteId];
+}
+
+/* ---------- excluir para sempre de verdade (versões, Drive, senha) ---------- */
+function driveRefsOfNote(note) {
+  if (!note || note.isLocked) return [];
+  const div = document.createElement('div');
+  div.innerHTML = note.contentHtml || '';
+  const ids = [];
+  div.querySelectorAll('[data-drive-id]').forEach((el) => {
+    const id = el.dataset.driveId;
+    if (id && !ids.includes(id)) ids.push(id);
+  });
+  return ids;
+}
+const PENDING_DRIVE_DELETES_KEY = 'caderno-verde-pending-drive-deletes-v1';
+function pendingDriveDeletes() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PENDING_DRIVE_DELETES_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) { return []; }
+}
+function queueDriveDelete(id) {
+  const list = pendingDriveDeletes();
+  if (!list.includes(id)) {
+    list.push(id);
+    safeSetItem(PENDING_DRIVE_DELETES_KEY, JSON.stringify(list), 'as exclusões pendentes do Drive');
+  }
+}
+async function deleteDriveFileById(id) {
+  const res = await driveFetch(
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id),
+    { method: 'DELETE' }, { explain: false });
+  return res.ok || res.status === 404;
+}
+async function processPendingDriveDeletes() {
+  const list = pendingDriveDeletes();
+  if (!list.length || state.mode !== 'cloud' || !driveTokenValid()) return 0;
+  const remaining = [];
+  let done = 0;
+  for (const id of list) {
+    try {
+      if (await deleteDriveFileById(id)) done++;
+      else remaining.push(id);
+    } catch (e) { remaining.push(id); }
+  }
+  safeSetItem(PENDING_DRIVE_DELETES_KEY, JSON.stringify(remaining), 'as exclusões pendentes do Drive');
+  if (done) toast('☁️ ' + done + ' arquivo(s) pendente(s) apagado(s) do seu Google Drive.');
+  return done;
+}
+async function purgeNoteEverywhere(note) {
+  const result = { driveDeleted: 0, drivePending: 0, lockedRefsUnknown: !!(note && note.isLocked) };
+  if (!note) return result;
+  deleteLocalVersions(note.id);
+  deleteCloudVersions(note.id);
+  forgetRememberedPassword(note.id);
+  unregisterLocalOnlyNote(note.id);
+  clearDraft(note.id);
+  const refs = driveRefsOfNote(note);
+  for (const id of refs) {
+    // Arquivo ainda usado por outra nota não é apagado.
+    const shared = state.notes.some((other) =>
+      other.id !== note.id && driveRefsOfNote(other).includes(id));
+    if (shared) continue;
+    if (state.mode === 'cloud' && driveTokenValid()) {
+      try {
+        if (await deleteDriveFileById(id)) result.driveDeleted++;
+        else { queueDriveDelete(id); result.drivePending++; }
+      } catch (e) { queueDriveDelete(id); result.drivePending++; }
+    } else if (state.mode === 'cloud') {
+      queueDriveDelete(id);
+      result.drivePending++;
+    }
+    if ('caches' in window) {
+      try {
+        const cache = await caches.open(DRIVE_CACHE_NAME);
+        await cache.delete(driveCacheKey(id));
+      } catch (e) {}
+    }
+  }
+  return result;
+}
+function purgeSummaryText(result) {
+  let text = '';
+  if (result.driveDeleted) text += ' ' + result.driveDeleted + ' arquivo(s) apagado(s) do Drive.';
+  if (result.drivePending) {
+    text += ' ' + result.drivePending + ' arquivo(s) do Drive serão apagados quando o Drive ' +
+      'estiver conectado (confira em Configurações → Saúde dos arquivos do Drive).';
+  }
+  if (result.lockedRefsUnknown) {
+    text += ' Como a nota tinha senha, arquivos dela no Drive podem ter ficado: ' +
+      'limpe os órfãos em Configurações → Saúde dos arquivos do Drive.';
+  }
+  return text;
+}
+deleteForever = async function (n) {
+  if (!(await appConfirm(
+    'Excluir esta nota para sempre? Não dá para desfazer.\n\n' +
+    'Também apago o histórico de versões dela, a senha lembrada neste aparelho ' +
+    'e os arquivos dela no seu Google Drive (os que nenhuma outra nota usa).',
+    { title: 'Excluir para sempre', okText: 'Excluir para sempre', danger: true }))) return;
+  const result = await purgeNoteEverywhere(n);
+  state.notes = state.notes.filter((x) => x.id !== n.id);
+  if (state.mode === 'cloud' && !n.localOnly) deleteDoc('notes', n.id);
+  else if (state.mode === 'local') persist();
+  if (state.openNoteId === n.id) state.openNoteId = null;
+  renderAll();
+  toast('Nota excluída para sempre, com versões e senha lembrada.' + purgeSummaryText(result));
+};
+async function purgeNotesForever(notes) {
+  const total = { driveDeleted: 0, drivePending: 0, lockedRefsUnknown: false };
+  for (const n of notes) {
+    const r = await purgeNoteEverywhere(n);
+    total.driveDeleted += r.driveDeleted;
+    total.drivePending += r.drivePending;
+    total.lockedRefsUnknown = total.lockedRefsUnknown || r.lockedRefsUnknown;
+  }
+  const ids = new Set(notes.map((n) => n.id));
+  notes.forEach((n) => {
+    if (state.mode === 'cloud' && !n.localOnly) deleteDoc('notes', n.id);
+  });
+  state.notes = state.notes.filter((n) => !ids.has(n.id));
+  if (state.mode === 'local') persist();
+  if (ids.has(state.openNoteId)) state.openNoteId = null;
+  return total;
+}
+async function emptyTrashForever() {
+  const trashed = trashedNotes();
+  if (!trashed.length) { toast('A lixeira já está vazia.'); return; }
+  if (!(await appConfirm(
+    'Esvaziar a lixeira? ' + trashed.length + ' nota(s) serão excluídas para sempre, ' +
+    'com o histórico de versões, senhas lembradas e arquivos delas no Drive. Não dá para desfazer.',
+    { title: 'Esvaziar a lixeira', okText: 'Esvaziar para sempre', danger: true }))) return;
+  const result = await purgeNotesForever(trashed);
+  renderAll();
+  toast('Lixeira esvaziada para sempre.' + purgeSummaryText(result));
+}
+deleteOldTrash = async function () {
+  const limit = Date.now() - 30 * 24 * 3600 * 1000;
+  const old = trashedNotes().filter((n) => new Date(n.trashedAt).getTime() < limit);
+  if (!old.length) { toast('Nenhuma nota com mais de 30 dias na lixeira.'); return; }
+  if (!(await appConfirm(
+    'Apagar para sempre ' + old.length + ' nota(s) com mais de 30 dias na lixeira, ' +
+    'com versões, senhas lembradas e arquivos delas no Drive?',
+    { title: 'Limpar a lixeira', okText: 'Apagar para sempre', danger: true }))) return;
+  const result = await purgeNotesForever(old);
+  renderAll();
+  toast(old.length + ' nota(s) apagada(s) para sempre.' + purgeSummaryText(result));
+};
+/* Limpeza de órfãos na tela de saúde do Drive. */
+function appendDriveOrphanCleanup(wrap, files, refs) {
+  processPendingDriveDeletes();
+  const referenced = new Set((refs || []).map((r) => r.id));
+  const orphans = (files || []).filter((f) =>
+    !(f.appProperties && f.appProperties.kind === 'backup') && !referenced.has(f.id));
+  const pending = pendingDriveDeletes();
+  const h = document.createElement('h3');
+  h.textContent = '🧹 Arquivos órfãos no Drive';
+  wrap.appendChild(h);
+  const p = document.createElement('p');
+  p.className = 'muted';
+  if (!orphans.length && !pending.length) {
+    p.textContent = '✅ Nenhum arquivo órfão: tudo que o app criou no Drive está ligado a uma nota ou é backup.';
+    wrap.appendChild(p);
+    return;
+  }
+  const orphanBytes = orphans.reduce((sum, f) => sum + (parseInt(f.size, 10) || 0), 0);
+  p.textContent = orphans.length
+    ? orphans.length + ' arquivo(s) criado(s) pelo app não estão ligados a nenhuma nota ' +
+      '(' + fmtBytes(orphanBytes) + '). Costumam sobrar de notas excluídas ou de fotos trocadas. ' +
+      'Backups nunca entram nesta limpeza.'
+    : 'Nenhum órfão novo, mas há exclusões pendentes esperando o Drive conectar.';
+  wrap.appendChild(p);
+  if (pending.length) {
+    const pp = document.createElement('p');
+    pp.className = 'muted';
+    pp.textContent = '⏳ ' + pending.length + ' exclusão(ões) pendente(s) de notas apagadas para sempre.';
+    wrap.appendChild(pp);
+  }
+  if (!orphans.length) return;
+  const list = document.createElement('div');
+  list.innerHTML = orphans.slice(0, 30).map((f) =>
+    '<p class="dup-note">📄 <strong>' + esc(f.name || 'arquivo') + '</strong> ' +
+    '<span class="muted">(' + esc(fmtBytes(parseInt(f.size, 10) || 0)) + ')</span></p>').join('') +
+    (orphans.length > 30 ? '<p class="muted">…e mais ' + (orphans.length - 30) + ' arquivo(s).</p>' : '');
+  wrap.appendChild(list);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn-danger';
+  btn.textContent = 'Apagar os ' + orphans.length + ' arquivo(s) órfão(s) do Drive';
+  btn.addEventListener('click', async () => {
+    const ok = await appConfirm(
+      'Apagar para sempre estes ' + orphans.length + ' arquivo(s) órfão(s) do seu Google Drive?\n\n' +
+      orphans.slice(0, 10).map((f) => '• ' + (f.name || 'arquivo')).join('\n') +
+      (orphans.length > 10 ? '\n• …e mais ' + (orphans.length - 10) : '') +
+      '\n\nNenhuma nota aberta aponta para eles e backups não são tocados. ' +
+      (state.notes.some((n) => n.isLocked)
+        ? '⚠️ Você tem nota(s) com senha: arquivos ligados só a elas não aparecem como ligados aqui. ' +
+          'Se alguma foto/áudio de nota com senha sumir depois, foi esta limpeza. '
+        : '') +
+      'Não dá para desfazer.',
+      { title: 'Limpar arquivos órfãos', okText: 'Apagar órfãos', danger: true });
+    if (!ok) return;
+    btn.disabled = true;
+    let deleted = 0;
+    for (const f of orphans) {
+      try { if (await deleteDriveFileById(f.id)) deleted++; } catch (e) {}
+    }
+    toast('🧹 ' + deleted + ' arquivo(s) órfão(s) apagado(s) do Drive.');
+    closeModal();
+    openDriveHealthModal();
+  });
+  wrap.appendChild(btn);
+}
+
+/* ---------- migração local: "agora não" adia, não cancela para sempre ---------- */
+function migrationFlagKey() {
+  return 'caderno-verde-migrated-' + (state.user ? state.user.uid : '');
+}
+function migrationFlag() {
+  try {
+    const raw = localStorage.getItem(migrationFlagKey());
+    if (!raw) return {};
+    if (raw === '1') return { done: true, migratedIds: [], declinedIds: [] };
+    if (raw === 'later') return { legacyLater: true, migratedIds: [], declinedIds: null };
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) { return {}; }
+}
+function saveMigrationFlag(flag) {
+  try { localStorage.setItem(migrationFlagKey(), JSON.stringify(flag)); } catch (e) {}
+}
+function localNotesPendingMigration() {
+  const local = loadLocal();
+  const flag = migrationFlag();
+  const migrated = new Set(flag.migratedIds || []);
+  const notes = (local.notes || []).filter((n) => !n.trashedAt && !migrated.has(n.id));
+  return { local: local, notes: notes, flag: flag };
+}
+async function runLocalMigration(force) {
+  if (state.mode !== 'cloud' || !state.user) {
+    toast('Entre com o Google primeiro para trazer as notas deste aparelho para a nuvem.');
+    return;
+  }
+  const pending = localNotesPendingMigration();
+  const fingerprints = existingFingerprints();
+  const fresh = pending.notes.filter((n) => !fingerprints.has(noteFingerprint(n)));
+  if (!fresh.length) {
+    if (force) toast('Nenhuma nota nova só neste aparelho para trazer. Está tudo na nuvem. 🎉');
+    return;
+  }
+  if (!force) {
+    const declined = pending.flag.declinedIds;
+    if (Array.isArray(declined) && fresh.every((n) => declined.includes(n.id))) {
+      return; // já disse "agora não" para estas; oferece quando surgirem novas
+    }
+    if (pending.flag.legacyLater) {
+      // Veio da versão antiga ("nunca mais"): trata as atuais como adiadas
+      // e só volta a oferecer quando aparecer nota local nova.
+      saveMigrationFlag({
+        migratedIds: pending.flag.migratedIds || [],
+        declinedIds: fresh.map((n) => n.id),
+        declinedAt: nowIso()
+      });
+      return;
+    }
+  }
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<p>Você tem <strong>' + fresh.length + ' nota(s)</strong> salvas só neste aparelho ' +
+    '(do uso sem login). Quer trazer essas notas para a sua nuvem, junto das outras?</p>' +
+    '<p class="muted">Nada é apagado deste aparelho; as notas são copiadas. ' +
+    'Se escolher “Agora não”, eu ofereço de novo quando surgirem notas locais novas — ' +
+    'e dá para trazer quando quiser em Configurações.</p>';
+  const yes = document.createElement('button');
+  yes.type = 'button'; yes.className = 'btn-primary'; yes.textContent = 'Trazer para a nuvem';
+  yes.addEventListener('click', () => {
+    const nbIdMap = {};
+    (pending.local.notebooks || []).forEach((nb) => {
+      const existing = state.notebooks.find((x) => norm(x.name) === norm(nb.name));
+      if (existing) { nbIdMap[nb.id] = existing.id; return; }
+      const copy = { ...nb, id: uid(), parentId: null, updatedAt: nowIso() };
+      nbIdMap[nb.id] = copy.id;
+      upsertNotebook(copy); saveDoc('notebooks', copy);
+    });
+    let migrated = 0;
+    const migratedIds = [...(pending.flag.migratedIds || [])];
+    fresh.forEach((n) => {
+      const copy = normalizeNote({
+        ...n, id: uid(),
+        notebookId: n.notebookId ? (nbIdMap[n.notebookId] || null) : null,
+        updatedAt: nowIso()
+      });
+      upsertNote(copy); saveDoc('notes', copy);
+      migratedIds.push(n.id);
+      migrated++;
+    });
+    saveMigrationFlag({ migratedIds: migratedIds, declinedIds: [] });
+    closeModal(); renderAll();
+    toast(migrated + ' nota(s) trazida(s) para a nuvem. 🎉');
+  });
+  const no = document.createElement('button');
+  no.type = 'button'; no.className = 'btn-ghost'; no.textContent = 'Agora não';
+  no.addEventListener('click', () => {
+    saveMigrationFlag({
+      migratedIds: pending.flag.migratedIds || [],
+      declinedIds: fresh.map((n) => n.id),
+      declinedAt: nowIso()
+    });
+    closeModal();
+    toast('Tudo bem. Ofereço de novo se surgirem notas novas neste aparelho; ' +
+      'também dá para trazer em Configurações quando quiser.');
+  });
+  wrap.appendChild(yes); wrap.appendChild(no);
+  openModal('📥 Notas deste aparelho', wrap);
+}
+maybeMigrateLocalNotes = function () { runLocalMigration(false); };
+
+/* ---------- backup automático/lixeira só depois da 1ª sincronização ---------- */
+function autoTasksReady() {
+  return state.mode === 'local' || state.cloudLoaded;
+}
+let autoBackupDone5 = false;
+maybeAutoBackup = async function () {
+  if (autoBackupDone5) return;
+  if (!autoTasksReady()) return; // espera a nuvem carregar; onFirstCloudLoad chama de novo
+  if (state.mode !== 'cloud' || !state.user) return; // modo local não conta como feito
+  autoBackupDone5 = true;
+  if (state.settings.autoBackupEnabled === false) return;
+  if (!backupDue(state.settings.lastBackupAt, state.settings.autoBackupDays || 7)) return;
+  if (state.settings.backupEncrypted) { showBackupNotice(); return; }
+  if (driveTokenValid()) {
+    const ok = await runDriveBackup({ silent: true }).catch(() => false);
+    if (ok) toast('☁️ Cópia das notas guardada no seu Google Drive.');
+    else showBackupNotice();
+  } else if (driveAuthorizedBefore()) {
+    showBackupNotice();
+  }
+};
+let trashAutoDone5 = false;
+maybeAutoCleanTrash = async function () {
+  if (trashAutoDone5) return;
+  if (!autoTasksReady()) return; // tenta de novo quando as notas chegarem
+  trashAutoDone5 = true;
+  if (!state.settings.trashAutoDelete) return;
+  const since = state.settings.trashAutoDeleteSince
+    ? new Date(state.settings.trashAutoDeleteSince).getTime() : 0;
+  if (Date.now() - since < 24 * 3600 * 1000) return; // carência de 1 dia ao ligar
+  const old = trashAutoCandidates(state.notes);
+  if (!old.length) return;
+  const result = await purgeNotesForever(old);
+  renderAll();
+  toast('🗑️ Lixeira automática: ' + old.length + ' nota(s) com mais de 30 dias apagada(s) para sempre.' +
+    purgeSummaryText(result));
+};
+const _onFirstCloudLoad5 = onFirstCloudLoad;
+onFirstCloudLoad = function () {
+  _onFirstCloudLoad5();
+  mergeLocalOnlyNotes();
+  maybeAutoCleanTrash();
+  maybeAutoBackup();
+  processPendingDriveDeletes();
+};
+/* Poda de backups antigos nunca apaga cópia boa por causa de carga parcial. */
+function pruneGuardAllows(previousCount, currentCount) {
+  if (!previousCount || previousCount < 10) return true;
+  return currentCount >= previousCount * 0.5;
+}
+const _pruneDriveBackups5 = pruneDriveBackups;
+pruneDriveBackups = async function (keep) {
+  if (state.mode === 'cloud' && !state.cloudLoaded) return 0;
+  const previous = state.settings.lastBackupNoteCount || 0;
+  if (!pruneGuardAllows(previous, state.notes.length)) {
+    toast('⚠️ Não apaguei backups antigos do Drive: o número de notas caiu muito ' +
+      '(' + previous + ' → ' + state.notes.length + '). Confira se está tudo certo antes da próxima cópia.');
+    return 0;
+  }
+  return _pruneDriveBackups5(keep);
+};
+const _runDriveBackup5 = runDriveBackup;
+runDriveBackup = async function (opts) {
+  const o = opts || {};
+  if (state.mode === 'cloud' && !state.cloudLoaded) {
+    if (!o.silent) toast('Aguarde as notas terminarem de carregar da nuvem e tente o backup de novo.');
+    return false; // não marca "feito" nem adia o próximo
+  }
+  const previous = state.settings.lastBackupNoteCount || 0;
+  if (previous > 0 && state.notes.length === 0) {
+    if (!o.silent) {
+      const ok = await appConfirm(
+        'O caderno está vazio agora, mas o último backup tinha ' + previous + ' nota(s). ' +
+        'Guardar um backup vazio mesmo assim? As cópias antigas do Drive NÃO serão apagadas.',
+        { title: 'Backup vazio', okText: 'Guardar mesmo assim', danger: true });
+      if (!ok) return false;
+    } else {
+      return false; // automático nunca guarda vazio por cima de caderno cheio
+    }
+  }
+  const ok = await _runDriveBackup5(opts);
+  if (ok) {
+    state.settings.lastBackupNoteCount = state.notes.length;
+    saveSettings();
+  }
+  return ok;
+};
+const _exportBackupZip5 = exportBackupZip;
+exportBackupZip = async function () {
+  if (state.mode === 'cloud' && !state.cloudLoaded) {
+    toast('Aguarde as notas terminarem de carregar da nuvem e tente o backup de novo — ' +
+      'assim a cópia não sai vazia ou pela metade.');
+    return;
+  }
+  await _exportBackupZip5();
+  state.settings.lastBackupNoteCount = state.notes.length;
+  saveSettings();
+};
+
+/* ---------- backup com selo de integridade, prévia e restauração ---------- */
+function backupChecksum(data) {
+  return simpleHash(JSON.stringify({
+    notes: (data && data.notes) || [],
+    notebooks: (data && data.notebooks) || []
+  }));
+}
+const _backupData5 = backupData;
+backupData = function () {
+  const data = _backupData5();
+  data.version = 4;
+  data.noteCount = state.notes.length;
+  data.complete = false;
+  data.driveFiles = [];
+  data.checksum = backupChecksum(data);
+  return data;
+};
+function validateBackupData(data) {
+  const result = {
+    ok: false, errors: [], notes: 0, notebooks: 0, locked: 0,
+    exportedAt: null, complete: false, driveFiles: 0,
+    oversize: [], checksumOk: null, encrypted: false
+  };
+  if (!data || typeof data !== 'object') {
+    result.errors.push('O arquivo não é um backup reconhecível.');
+    return result;
+  }
+  if (data.encryptedBackup) {
+    result.encrypted = true;
+    result.exportedAt = data.exportedAt || null;
+    if (!data.payload) result.errors.push('Backup protegido sem o conteúdo criptografado.');
+    result.ok = !result.errors.length;
+    return result;
+  }
+  if (!Array.isArray(data.notes)) {
+    result.errors.push('Não encontrei a lista de notas dentro do backup.');
+    return result;
+  }
+  result.notes = data.notes.length;
+  result.notebooks = Array.isArray(data.notebooks) ? data.notebooks.length : 0;
+  result.exportedAt = data.exportedAt || null;
+  result.complete = !!data.complete;
+  result.driveFiles = Array.isArray(data.driveFiles) ? data.driveFiles.length : 0;
+  data.notes.forEach((n, i) => {
+    if (!n || typeof n !== 'object' || !n.id) {
+      result.errors.push('Nota nº ' + (i + 1) + ' está danificada (sem identificação).');
+      return;
+    }
+    if (n.isLocked || isEncryptedHtml(n.contentHtml)) result.locked++;
+    if (noteByteSize(n) > NOTE_CLOUD_LIMIT_BYTES) {
+      result.oversize.push({ id: n.id, title: n.title || 'Sem título', bytes: noteByteSize(n) });
+    }
+  });
+  if (data.checksum) result.checksumOk = data.checksum === backupChecksum(data);
+  result.ok = !result.errors.length && result.checksumOk !== false;
+  return result;
+}
+function backupPreviewCounts(data) {
+  let novas = 0, atualizar = 0, iguais = 0;
+  (data.notes || []).forEach((n) => {
+    const existing = state.notes.find((x) => x.id === n.id);
+    if (!existing) novas++;
+    else if (new Date(existing.updatedAt) >= new Date(n.updatedAt || 0)) iguais++;
+    else atualizar++;
+  });
+  const cadernosNovos = (data.notebooks || [])
+    .filter((nb) => !state.notebooks.some((x) => x.id === nb.id)).length;
+  return { novas: novas, atualizar: atualizar, iguais: iguais, cadernosNovos: cadernosNovos };
+}
+function previewRestoreChoice(data, validation) {
+  return new Promise((resolve) => {
+    const counts = backupPreviewCounts(data);
+    const wrap = document.createElement('div');
+    wrap.innerHTML =
+      '<p>Confira antes de restaurar — <strong>nada foi mexido ainda</strong>.</p>' +
+      '<p>📦 Backup de <strong>' + esc(validation.exportedAt ? fmtDateTime(validation.exportedAt) : 'data desconhecida') +
+      '</strong> com <strong>' + validation.notes + ' nota(s)</strong> e ' + validation.notebooks + ' caderno(s)' +
+      (validation.locked ? ', ' + validation.locked + ' com senha' : '') +
+      (validation.complete
+        ? ', <strong>completo</strong> (' + validation.driveFiles + ' arquivo(s) do Drive dentro do ZIP)'
+        : ', sem os arquivos do Drive dentro (só as referências)') + '.</p>' +
+      '<p>• ' + counts.novas + ' nota(s) nova(s) entram<br>' +
+      '• ' + counts.atualizar + ' nota(s) existente(s) são atualizadas pela versão do backup<br>' +
+      '• ' + counts.iguais + ' nota(s) já estão iguais ou mais novas aqui (juntando, elas ficam como estão)<br>' +
+      '• ' + counts.cadernosNovos + ' caderno(s) novo(s)</p>' +
+      (validation.oversize.length
+        ? '<p>⚠️ ' + validation.oversize.length + ' nota(s) passa(m) do limite da nuvem e fica(m) ' +
+          'visível(is) só neste aparelho, com marca: ' +
+          validation.oversize.slice(0, 5).map((n) => '“' + esc(n.title) + '”').join(', ') + '.</p>'
+        : '') +
+      (validation.checksumOk === true
+        ? '<p>✅ Selo de integridade confere: o arquivo não foi alterado.</p>'
+        : validation.checksumOk === false
+          ? '<p>⚠️ O selo de integridade NÃO confere: o arquivo pode estar danificado ou alterado.</p>'
+          : '<p class="muted">Backup antigo, sem selo de integridade: confira os números acima.</p>');
+    const settingsLabel = document.createElement('label');
+    settingsLabel.className = 'check-row';
+    const settingsCheck = document.createElement('input');
+    settingsCheck.type = 'checkbox';
+    settingsLabel.appendChild(settingsCheck);
+    settingsLabel.appendChild(document.createTextNode(
+      ' Também aplicar configurações e aparência guardadas no backup'));
+    wrap.appendChild(settingsLabel);
+    const row = document.createElement('div');
+    row.className = 'app-dialog-actions';
+    let done = false;
+    const finish = (mode) => {
+      if (!done) {
+        done = true;
+        closeModal();
+        resolve(mode ? { mode: mode, applySettings: settingsCheck.checked } : null);
+      }
+    };
+    const mergeBtn = document.createElement('button');
+    mergeBtn.type = 'button'; mergeBtn.className = 'btn-primary';
+    mergeBtn.textContent = 'Restaurar juntando (recomendado)';
+    mergeBtn.addEventListener('click', () => finish('merge'));
+    const replaceBtn = document.createElement('button');
+    replaceBtn.type = 'button'; replaceBtn.className = 'btn-danger';
+    replaceBtn.textContent = 'Substituir mesmo assim';
+    replaceBtn.addEventListener('click', async () => {
+      const ok = await appConfirm(
+        'Substituir mesmo assim?\n\nTodas as notas do backup entram por cima das atuais, ' +
+        'mesmo as que estão mais novas aqui. Use para desfazer uma nota estragada. ' +
+        'Notas que só existem aqui e não estão no backup continuam existindo.',
+        { title: 'Substituir pelo backup', okText: 'Substituir', danger: true });
+      if (ok) finish('replace');
+    });
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button'; cancelBtn.className = 'btn-ghost';
+    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.addEventListener('click', () => finish(null));
+    row.appendChild(cancelBtn); row.appendChild(replaceBtn); row.appendChild(mergeBtn);
+    wrap.appendChild(row);
+    openModal('📦 Restaurar backup', wrap, true);
+    const check = setInterval(() => {
+      if (!done && $('#modal-overlay').classList.contains('hidden')) {
+        clearInterval(check);
+        done = true;
+        resolve(null);
+      }
+      if (done) clearInterval(check);
+    }, 200);
+  });
+}
+async function restoreDriveFilesFromZip(data, zip, password) {
+  const manifest = Array.isArray(data.driveFiles) ? data.driveFiles : [];
+  const idMap = {};
+  let restored = 0, alreadyThere = 0, failed = 0;
+  if (!manifest.length || !zip) return { idMap: idMap, restored: 0, alreadyThere: 0, failed: 0 };
+  if (state.mode !== 'cloud') return { idMap: idMap, restored: 0, alreadyThere: 0, failed: manifest.length };
+  try { await getDriveAccessToken(); } catch (e) {
+    return { idMap: idMap, restored: 0, alreadyThere: 0, failed: manifest.length };
+  }
+  for (const file of manifest) {
+    try {
+      // Já existe no Drive com o mesmo id? Então a referência continua valendo.
+      const head = await driveFetch(
+        'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(file.id) + '?fields=id',
+        { method: 'GET' }, { explain: false });
+      if (head.ok) { alreadyThere++; continue; }
+      const entry = zip.file(file.path);
+      if (!entry) { failed++; continue; }
+      let blob;
+      if (file.encrypted) {
+        const encText = await entry.async('string');
+        const b64 = await decryptHtml(encText, password);
+        blob = new Blob([base64ToBytes(b64)], { type: file.type || 'application/octet-stream' });
+      } else {
+        blob = await entry.async('blob');
+        if (file.type && blob.type !== file.type) blob = new Blob([blob], { type: file.type });
+      }
+      const ref = await tryStoreDriveFile(blob, file.name || 'arquivo',
+        file.type || blob.type, file.kind || 'anexo', 'Restaurando arquivo do backup…');
+      if (ref && ref.id) {
+        if (ref.id !== file.id) idMap[file.id] = ref.id;
+        restored++;
+      } else failed++;
+    } catch (e) { failed++; }
+  }
+  return { idMap: idMap, restored: restored, alreadyThere: alreadyThere, failed: failed };
+}
+async function restoreBackupData(data, opts) {
+  const o = opts || {};
+  let password = o.password || null;
+  if (data && data.encryptedBackup && data.payload) {
+    password = await appPrompt('Este backup é protegido com senha. Digite a senha para restaurar:',
+      '', { title: 'Backup protegido', okText: 'Conferir e restaurar', inputType: 'password' });
+    if (!password) { toast('Restauração cancelada.'); return; }
+    try {
+      data = JSON.parse(await decryptHtml(data.payload, password));
+    } catch (e) {
+      toast('Senha errada ou backup danificado. Nada foi restaurado.');
+      return;
+    }
+  }
+  const validation = validateBackupData(data);
+  if (!validation.ok) {
+    toast('⚠️ Backup com problema: ' +
+      (validation.errors[0] || 'o selo de integridade não confere') +
+      ' Nada foi restaurado. Use “Conferir backup” nas configurações para ver os detalhes.');
+    return;
+  }
+  const choice = await previewRestoreChoice(data, validation);
+  if (!choice) { toast('Restauração cancelada. Nada foi mexido.'); return; }
+  // Arquivos do Drive dentro do ZIP voltam antes das notas, para as
+  // referências já apontarem para os arquivos certos.
+  const driveResult = await restoreDriveFilesFromZip(data, o.zip, password);
+  let added = 0, updated = 0, skipped = 0, localOnlyCount = 0;
+  (data.notebooks || []).forEach((nb) => {
+    const existing = state.notebooks.find((x) => x.id === nb.id);
+    if (existing && choice.mode === 'merge') { skipped++; return; }
+    upsertNotebook(nb);
+    if (state.mode === 'cloud') saveDoc('notebooks', nb);
+    added++;
+  });
+  (data.notes || []).forEach((raw) => {
+    let n = { ...raw };
+    Object.keys(driveResult.idMap).forEach((oldId) => {
+      n.contentHtml = String(n.contentHtml || '').split(oldId).join(driveResult.idMap[oldId]);
+    });
+    const existing = state.notes.find((x) => x.id === n.id);
+    if (existing && choice.mode === 'merge' &&
+        new Date(existing.updatedAt) >= new Date(n.updatedAt || 0)) { skipped++; return; }
+    const safe = isEncryptedHtml(n.contentHtml) ? n
+      : { ...n, contentHtml: sanitizeHtml(n.contentHtml || '') };
+    const oversize = noteByteSize(safe) > NOTE_CLOUD_LIMIT_BYTES;
+    if (oversize) {
+      safe.localOnly = true;
+      safe.syncError = 'grande-demais';
+      localOnlyCount++;
+    } else {
+      safe.localOnly = false;
+      safe.syncError = '';
+    }
+    if (existing) { saveNotePatch(safe); updated++; }
+    else {
+      upsertNote(safe);
+      if (state.mode === 'cloud' && !oversize) saveDoc('notes', safe);
+      if (oversize) registerLocalOnlyNote(safe);
+      added++;
+    }
+    if (oversize && existing) registerLocalOnlyNote(safe);
+  });
+  if (Array.isArray(data.personalTemplates) && data.personalTemplates.length) {
+    data.personalTemplates.forEach((t) => {
+      if (!personalTemplates.some((x) => x.id === t.id)) {
+        personalTemplates.push(t);
+        persistTemplate(t);
+      }
+    });
+    savePersonalTemplatesLocal();
+  }
+  if (choice.applySettings) {
+    let apply = true;
+    if (data.settings && data.settings.trashAutoDelete && !state.settings.trashAutoDelete) {
+      apply = await appConfirm(
+        'O backup traz a lixeira automática LIGADA. Aplicar as configurações assim mesmo?\n\n' +
+        'Com ela ligada, notas com mais de 30 dias na lixeira são apagadas para sempre ao abrir o app.',
+        { title: 'Configurações do backup', okText: 'Aplicar mesmo assim', danger: true });
+    }
+    if (apply) {
+      if (data.prefs && typeof data.prefs === 'object') {
+        Object.assign(prefs, data.prefs);
+        savePrefs(); applyPrefs();
+      }
+      if (data.settings && typeof data.settings === 'object') {
+        state.settings = { ...state.settings, ...data.settings };
+        saveSettings();
+      }
+      toast('Configurações e aparência do backup aplicadas.');
+    }
+  }
+  renderAll();
+  toast('📦 Backup restaurado: ' + added + ' item(ns) adicionado(s), ' + updated +
+    ' atualizado(s), ' + skipped + ' já estavam iguais ou mais novos' +
+    (driveResult.restored ? ', ' + driveResult.restored + ' arquivo(s) de volta ao Drive' : '') +
+    (driveResult.failed ? ', ' + driveResult.failed + ' arquivo(s) não voltaram (confira a saúde do Drive)' : '') +
+    (localOnlyCount ? ', ' + localOnlyCount + ' nota(s) grande(s) só neste aparelho' : '') + '.');
+}
+importBackupJson = function (data, opts) { return restoreBackupData(data, opts); };
+
+/* Backup completo: notas + arquivos do Drive dentro do ZIP. */
+async function exportCompleteBackupZip() {
+  if (state.mode === 'cloud' && !state.cloudLoaded) {
+    toast('Aguarde as notas terminarem de carregar da nuvem e tente de novo.');
+    return;
+  }
+  const refs = driveRefsInNotes();
+  const unique = [];
+  refs.forEach((r) => { if (!unique.some((x) => x.id === r.id)) unique.push(r); });
+  let password = null;
+  if (state.settings.backupEncrypted) {
+    password = await appPrompt(
+      'Senha deste backup completo. As notas e os arquivos vão criptografados. ' +
+      '⚠️ Se esquecer a senha, o backup fica inútil.',
+      '', { title: 'Backup completo protegido', okText: 'Proteger backup', inputType: 'password' });
+    if (!password) return;
+    const again = await appPrompt('Digite a senha de novo para conferir:', '',
+      { title: 'Backup completo protegido', okText: 'Confirmar', inputType: 'password' });
+    if (again !== password) { toast('As senhas não conferem. Backup cancelado.'); return; }
+  }
+  try {
+    await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+    const zip = new window.JSZip();
+    const data = backupData();
+    data.complete = true;
+    data.driveFiles = [];
+    let included = 0, failed = 0;
+    for (const ref of unique) {
+      try {
+        const blob = await getDriveBlob(ref.id, { interactive: true });
+        const safeName = driveSafeFileName(ref.name, 'arquivo');
+        if (password) {
+          const dataUrl = await blobToDataUrl(blob);
+          const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+          const enc = await encryptHtml(b64, password);
+          const path = 'arquivos/' + ref.id + '.enc';
+          zip.file(path, enc);
+          data.driveFiles.push({
+            id: ref.id, name: ref.name, type: ref.type, kind: ref.kind,
+            size: blob.size, path: path, encrypted: true
+          });
+        } else {
+          const path = 'arquivos/' + ref.id + '-' + safeName;
+          zip.file(path, blob);
+          data.driveFiles.push({
+            id: ref.id, name: ref.name, type: ref.type, kind: ref.kind,
+            size: blob.size, path: path, encrypted: false
+          });
+        }
+        included++;
+        showDriveProgress('Juntando arquivos do backup completo…',
+          Math.round((included / Math.max(1, unique.length)) * 100));
+      } catch (e) { failed++; }
+    }
+    hideDriveProgress();
+    data.checksum = backupChecksum(data);
+    if (password) {
+      const payload = await encryptHtml(JSON.stringify(data), password);
+      zip.file('backup.json', JSON.stringify(
+        { app: 'Caderno Verde', encryptedBackup: true, exportedAt: nowIso(), payload: payload }, null, 2));
+    } else {
+      zip.file('backup.json', JSON.stringify(data, null, 2));
+      const mdFolder = zip.folder('notas-markdown');
+      state.notes.filter((n) => !n.trashedAt && !n.isLocked).forEach((n) => {
+        mdFolder.file(((n.title || 'nota').replace(/[\\/:*?"<>|]/g, '-').slice(0, 60) || 'nota') + '.md',
+          '# ' + (n.title || 'Sem título') + '\n\n' + htmlToMarkdown(n.contentHtml));
+      });
+    }
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadFile('caderno-verde-backup-completo-' + stamp + '.zip', blob, 'application/zip');
+    state.settings.lastBackupAt = nowIso();
+    state.settings.lastBackupNoteCount = state.notes.length;
+    saveSettings();
+    toast('📦 Backup completo baixado: ' + state.notes.length + ' nota(s) e ' + included +
+      ' arquivo(s) do Drive dentro do ZIP' +
+      (state.notes.some((n) => n.isLocked)
+        ? ' (arquivos de notas com senha não entram, porque a referência fica criptografada)' : '') +
+      (failed ? ' (' + failed + ' arquivo(s) não entraram — confira a saúde do Drive)' : '') +
+      '. Guarde esse arquivo com cuidado.');
+  } catch (e) {
+    hideDriveProgress();
+    console.error(e);
+    toast('Não foi possível montar o backup completo agora. Confira a internet e a conexão com o Drive.');
+  }
+}
+/* Conferir backup sem importar nada. */
+async function inspectBackupFile(file) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<p class="muted">Conferindo o arquivo… nada será importado.</p>';
+  openModal('🔎 Conferir backup', wrap, true);
+  try {
+    let data = null;
+    let zip = null;
+    const name = (file.name || '').toLowerCase();
+    if (name.endsWith('.zip')) {
+      await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+      zip = await window.JSZip.loadAsync(file);
+      const entry = zip.file('backup.json');
+      if (!entry) throw new Error('sem backup.json');
+      data = JSON.parse(await entry.async('string'));
+    } else {
+      data = JSON.parse(await file.text());
+    }
+    let password = null;
+    if (data && data.encryptedBackup && data.payload) {
+      password = await appPrompt('Este backup é protegido com senha. Digite a senha só para conferir:',
+        '', { title: 'Backup protegido', okText: 'Conferir', inputType: 'password' });
+      if (!password) { wrap.innerHTML = '<p>Conferência cancelada.</p>'; return; }
+      try {
+        data = JSON.parse(await decryptHtml(data.payload, password));
+      } catch (e) {
+        wrap.innerHTML = '<p>⚠️ Senha errada ou backup danificado. Não deu para conferir o conteúdo.</p>';
+        return;
+      }
+    }
+    const v = validateBackupData(data);
+    let filesNote = '';
+    if (v.complete && zip) {
+      const manifest = Array.isArray(data.driveFiles) ? data.driveFiles : [];
+      const present = manifest.filter((f) => zip.file(f.path)).length;
+      filesNote = '<p>🗂️ Arquivos do Drive dentro do ZIP: <strong>' + present + ' de ' +
+        manifest.length + '</strong>' +
+        (present === manifest.length ? ' ✅' : ' ⚠️ faltam arquivos dentro do ZIP') + '.</p>';
+    } else if (v.complete && !zip) {
+      filesNote = '<p>⚠️ O backup se diz completo, mas este arquivo não é o ZIP com os arquivos.</p>';
+    } else {
+      filesNote = '<p class="muted">Backup comum: guarda as referências dos arquivos do Drive, ' +
+        'não os arquivos dentro. Para levar tudo junto, use “Backup completo”.</p>';
+    }
+    wrap.innerHTML =
+      '<p>' + (v.ok ? '✅ <strong>Backup íntegro e pronto para restaurar.</strong>'
+        : '⚠️ <strong>Backup com problema.</strong>') + '</p>' +
+      '<p>📦 De <strong>' + esc(v.exportedAt ? fmtDateTime(v.exportedAt) : 'data desconhecida') +
+      '</strong>: <strong>' + v.notes + ' nota(s)</strong>, ' + v.notebooks + ' caderno(s)' +
+      (v.locked ? ', ' + v.locked + ' nota(s) com senha' : '') + '.</p>' +
+      filesNote +
+      (v.checksumOk === true ? '<p>✅ Selo de integridade confere.</p>'
+        : v.checksumOk === false ? '<p>⚠️ Selo de integridade NÃO confere: arquivo danificado ou alterado.</p>'
+        : '<p class="muted">Backup antigo, sem selo de integridade.</p>') +
+      (v.oversize.length
+        ? '<p>⚠️ ' + v.oversize.length + ' nota(s) acima do limite da nuvem (ficam só neste aparelho ao restaurar): ' +
+          v.oversize.slice(0, 5).map((n) => '“' + esc(n.title) + '”').join(', ') + '.</p>'
+        : '') +
+      (v.errors.length
+        ? '<p>Problemas: ' + v.errors.slice(0, 5).map(esc).join(' ') + '</p>' : '') +
+      '<p class="muted">Nada foi importado nesta conferência. Para restaurar, use Importar e escolha o mesmo arquivo.</p>';
+  } catch (e) {
+    wrap.innerHTML = '<p>⚠️ Não consegui ler este arquivo como backup do Caderno Verde. ' +
+      'Confira se é o .zip ou .json gerado pelo app.</p>';
+  }
+}
+function chooseBackupToInspect() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.zip,.json,application/zip,application/json';
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    if (file) inspectBackupFile(file);
+  });
+  input.click();
+}
+
+/* ---------- importação: nota grande nunca some em silêncio ---------- */
+function candidateNoteSize(c) {
+  return noteByteSize({
+    title: c.title || '', contentHtml: c.contentHtml || '',
+    contentText: c.contentText || '', tags: c.tags || []
+  });
+}
+async function createCandidateNotes(candidates) {
+  let added = 0;
+  const oversize = candidates.filter((c) => candidateNoteSize(c) > NOTE_CLOUD_LIMIT_BYTES);
+  const normal = candidates.filter((c) => candidateNoteSize(c) <= NOTE_CLOUD_LIMIT_BYTES);
+  normal.forEach((c) => { newNote(c); added++; });
+  if (oversize.length) {
+    const action = state.mode === 'cloud' ? await chooseOversizeAction(oversize) : 'local';
+    oversize.forEach((c) => {
+      if (action === 'skip') return;
+      if (action === 'split' && !c.isLocked) {
+        const parts = splitHtmlByBytes(c.contentHtml || '', 650000);
+        parts.forEach((partHtml, i) => {
+          newNote({
+            ...c, id: uid(),
+            title: ((c.title || 'Sem título') + ' (parte ' + (i + 1) + ' de ' + parts.length + ')').slice(0, 140),
+            contentHtml: partHtml, contentText: plainTextOf(partHtml)
+          });
+          added++;
+        });
+      } else {
+        const note = newNote({ ...c, localOnly: true, syncError: 'grande-demais' });
+        registerLocalOnlyNote(note);
+        added++;
+      }
+    });
+    if (action === 'local') {
+      toast('📱 ' + oversize.length + ' nota(s) grande(s) ficou(aram) só neste aparelho, com marca na lista.');
+    }
+  }
+  return added;
+}
+importCandidates = async function (candidates, sourceLabel) {
+  const fingerprints = existingFingerprints();
+  const fresh = [];
+  let duplicated = 0;
+  (candidates || []).forEach((c) => {
+    if (!c) return;
+    if (fingerprints.has(noteFingerprint(c))) { duplicated++; return; }
+    fingerprints.add(noteFingerprint(c));
+    fresh.push(c);
+  });
+  const added = await createCandidateNotes(fresh);
+  renderAll();
+  let message = added + ' nota(s) importada(s) de ' + sourceLabel;
+  if (duplicated) message += ', ' + duplicated + ' já existia(m) e não foi(ram) duplicada(s)';
+  toast(message + '.');
+  return added;
+};
+const _importFile5 = importFile;
+importFile = async function (file) {
+  const name = (file.name || '').toLowerCase();
+  try {
+    // Backup (.json/.zip com backup.json): prévia antes de restaurar.
+    if (name.endsWith('.json')) {
+      const data = JSON.parse(await file.text());
+      const isBackup = data && (Array.isArray(data.notes) || data.encryptedBackup);
+      if (isBackup) { await restoreBackupData(data, {}); return; }
+      return _importFile5(file); // Google Keep etc.
+    }
+    if (name.endsWith('.zip')) {
+      await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+      const zip = await window.JSZip.loadAsync(file);
+      const entry = zip.file('backup.json');
+      if (entry) {
+        const data = JSON.parse(await entry.async('string'));
+        await restoreBackupData(data, { zip: zip });
+        return;
+      }
+      // ZIP de notas: avisa antes se houver arquivo grande demais.
+      const large = Object.values(zip.files).filter((f) =>
+        !f.dir && /\.(md|markdown|txt|html|htm)$/i.test(f.name) &&
+        f._data && f._data.uncompressedSize > 700000);
+      if (large.length && state.mode === 'cloud') {
+        const ok = await appConfirm(
+          'Este ZIP tem ' + large.length + ' arquivo(s) muito grande(s): ' +
+          large.slice(0, 5).map((f) => f.name).join(', ') + '.\n\n' +
+          'Notas acima do limite da nuvem ficam visíveis só neste aparelho, com marca na lista, ' +
+          'e dá para dividir depois. Continuar a importação?',
+          { title: 'Arquivo grande no ZIP', okText: 'Continuar' });
+        if (!ok) { toast('Importação cancelada. Nada foi mexido.'); return; }
+      }
+      return _importFile5(file);
+    }
+    // WhatsApp gigante: oferece dividir/man­ter só aqui antes de importar.
+    if (name.endsWith('.txt') && file.size > 600000) {
+      const parsed = parseWhatsApp(await file.text());
+      if (parsed) {
+        const title = ('WhatsApp — ' + file.name.replace(/\.txt$/i, '')
+          .replace(/^Conversa do WhatsApp com /i, '')).slice(0, 140);
+        const candidate = {
+          title: title, contentHtml: parsed.html,
+          contentText: plainTextOf(parsed.html), tags: ['whatsapp']
+        };
+        if (existingFingerprints().has(noteFingerprint(candidate))) {
+          toast('Esta conversa já está no seu caderno — nada foi duplicado.');
+          return;
+        }
+        if (candidateNoteSize(candidate) > NOTE_CLOUD_LIMIT_BYTES && state.mode === 'cloud') {
+          const added = await createCandidateNotes([candidate]);
+          renderAll();
+          toast('💬 Conversa importada: ' + parsed.messages + ' mensagens em ' + parsed.days +
+            ' dia(s)' + (added > 1 ? ', dividida em ' + added + ' partes' : '') + '.');
+          return;
+        }
+      }
+      return _importFile5(file);
+    }
+    // Evernote com nota gigante no lote: trata as grandes com escolha.
+    if ((name.endsWith('.enex') || name.endsWith('.xml')) && state.mode === 'cloud') {
+      const data = parseEnex(await file.text(), file.name);
+      const oversize = data.notes.filter((n) => noteByteSize(n) > NOTE_CLOUD_LIMIT_BYTES);
+      if (!oversize.length) return _importFile5(file);
+      const total = data.notes.length;
+      let offset = importResumeGet(file);
+      if (offset >= total) offset = 0;
+      const batch = data.notes.slice(offset, offset + 200);
+      const fingerprints = existingFingerprints();
+      let added = 0, duplicated = 0;
+      const fresh = batch.filter((n) => {
+        if (fingerprints.has(noteFingerprint(n))) { duplicated++; return false; }
+        fingerprints.add(noteFingerprint(n));
+        return true;
+      });
+      if (fresh.length) {
+        const existingNb = state.notebooks.find((nb) => norm(nb.name) === norm(data.notebooks[0].name));
+        const nbId = existingNb ? existingNb.id : data.notebooks[0].id;
+        if (!existingNb) {
+          upsertNotebook(data.notebooks[0]);
+          saveDoc('notebooks', data.notebooks[0]);
+        }
+        const normal = fresh.filter((n) => noteByteSize(n) <= NOTE_CLOUD_LIMIT_BYTES);
+        const big = fresh.filter((n) => noteByteSize(n) > NOTE_CLOUD_LIMIT_BYTES);
+        normal.forEach((n) => {
+          n.notebookId = nbId;
+          upsertNote(n);
+          saveDoc('notes', n);
+          added++;
+        });
+        if (big.length) {
+          added += await createCandidateNotes(big.map((n) => ({ ...n, notebookId: nbId })));
+        }
+      }
+      importResumeSet(file, offset + 200, total);
+      renderAll();
+      let message = added + ' nota(s) importada(s) do Evernote';
+      if (duplicated) message += ', ' + duplicated + ' já existia(m)';
+      if (offset + 200 < total) {
+        message += '. Faltam ' + (total - offset - 200) + ' nota(s): importe o mesmo arquivo de novo para continuar';
+      }
+      toast(message + '.');
+      return;
+    }
+  } catch (e) {
+    console.error(e);
+    toast('Não foi possível importar este arquivo. Confira se ele é do WhatsApp (.txt), Google Keep (.json/.zip), Evernote (.enex) ou backup do Caderno Verde.');
+    return;
+  }
+  return _importFile5(file);
+};
+
+/* ---------- nova versão: lembrete gentil, sem travar quem digita ---------- */
+const SW_SNOOZE_KEY = 'caderno-verde-sw-update-snooze-v1';
+watchServiceWorkerUpdates = function () {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.getRegistration().then((reg) => {
+    if (!reg) return;
+    let waitingWorker = null;
+    let noticeTimer = null;
+    const snoozedUntil = () => {
+      try { return parseInt(localStorage.getItem(SW_SNOOZE_KEY) || '0', 10) || 0; }
+      catch (e) { return 0; }
+    };
+    const showNotice = () => {
+      if (!waitingWorker) return;
+      if (Date.now() < snoozedUntil()) {
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(showNotice, Math.min(snoozedUntil() - Date.now(), 3600000));
+        return;
+      }
+      if (editorState.dirty || editorHasFocus()) {
+        // Não interrompe a digitação: tenta de novo em 1 minuto.
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(showNotice, 60000);
+        return;
+      }
+      if ($('#sw-update-notice')) return;
+      const bar = document.createElement('div');
+      bar.id = 'sw-update-notice';
+      bar.className = 'backup-notice';
+      bar.setAttribute('role', 'status');
+      const span = document.createElement('span');
+      span.textContent = '✨ Nova versão do Caderno Verde disponível.';
+      const updateBtn = document.createElement('button');
+      updateBtn.type = 'button';
+      updateBtn.className = 'btn-primary btn-small';
+      updateBtn.textContent = 'Atualizar agora';
+      updateBtn.addEventListener('click', async () => {
+        if (editorState.dirty) { writeDraft(); await saveOpenNote(); }
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!reloaded) { reloaded = true; location.reload(); }
+        });
+        waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+        setTimeout(() => { if (!reloaded) location.reload(); }, 2500);
+      });
+      const laterBtn = document.createElement('button');
+      laterBtn.type = 'button';
+      laterBtn.className = 'btn-ghost btn-small';
+      laterBtn.textContent = 'Depois';
+      laterBtn.addEventListener('click', () => {
+        try { localStorage.setItem(SW_SNOOZE_KEY, String(Date.now() + 24 * 3600 * 1000)); } catch (e) {}
+        bar.remove();
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(showNotice, 24 * 3600 * 1000);
+      });
+      bar.appendChild(span); bar.appendChild(updateBtn); bar.appendChild(laterBtn);
+      document.body.appendChild(bar);
+    };
+    const announce = (worker) => { waitingWorker = worker; showNotice(); };
+    if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) announce(worker);
+      });
+    });
+    // Procura atualização ao abrir, ao voltar para a aba e de hora em hora.
+    const check = () => { reg.update().catch(() => {}); };
+    check();
+    setInterval(check, 3600000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) check();
+    });
+  }).catch(() => {});
+};
+
+/* ---------- favorito do navegador (bookmarklet) ---------- */
+function bookmarkletCode() {
+  const appUrl = location.origin + location.pathname;
+  return "javascript:(function(){var t=document.title,u=location.href," +
+    "s=''+(window.getSelection?window.getSelection():'');" +
+    "window.open('" + appUrl + "?title='+encodeURIComponent(t)" +
+    "+'&url='+encodeURIComponent(u)+'&text='+encodeURIComponent(s.slice(0,3000)),'_blank');})();";
+}
+function openBookmarkletModal() {
+  const wrap = document.createElement('div');
+  wrap.innerHTML =
+    '<p>Salve qualquer página da web no seu caderno com um clique: o título, o endereço ' +
+    'e o texto que você selecionar na página viram uma nota com a etiqueta <strong>compartilhado</strong>.</p>' +
+    '<p><strong>No computador:</strong> arraste o botão verde abaixo para a barra de favoritos do navegador. ' +
+    'Depois, em qualquer página, clique no favorito.</p>' +
+    '<p><strong>No celular:</strong> copie o código, crie um favorito qualquer e troque o endereço dele pelo código copiado.</p>';
+  const link = document.createElement('a');
+  link.href = bookmarkletCode();
+  link.className = 'btn-primary bookmarklet-link';
+  link.textContent = '📗 Salvar no Caderno Verde';
+  link.addEventListener('click', (e) => {
+    e.preventDefault();
+    toast('Arraste este botão para a barra de favoritos do navegador. Clicar aqui não salva nada.');
+  });
+  wrap.appendChild(link);
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn-ghost';
+  copyBtn.textContent = 'Copiar o código do favorito';
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(bookmarkletCode());
+      toast('Código copiado. Cole como endereço de um favorito novo.');
+    } catch (e) {
+      toast('Não deu para copiar automaticamente. Segure o botão verde e copie o endereço dele.');
+    }
+  });
+  wrap.appendChild(copyBtn);
+  openModal('🔖 Salvar página da web no caderno', wrap);
+}
+
+/* ---------- configurações da quinta leva ---------- */
+const _appendSettingsExtras5 = appendSettingsExtras;
+appendSettingsExtras = function (wrap) {
+  _appendSettingsExtras5(wrap);
+  const sec = settingsSection('🛡️ Backup completo, conferência e favoritos');
+  sec.innerHTML += '<p class="muted">O <strong>backup completo</strong> leva as notas e os arquivos ' +
+    'do Drive (fotos, áudios, anexos) dentro do mesmo ZIP — se a pasta do Drive sumir, ' +
+    'restaurar traz tudo de volta. O <strong>conferir backup</strong> valida um arquivo sem importar nada. ' +
+    'Ao restaurar, você vê uma prévia e escolhe juntar ou substituir; configurações do backup ' +
+    'só são aplicadas se você marcar a caixinha.</p>';
+  [
+    ['📦 Fazer backup completo (notas + arquivos do Drive)', exportCompleteBackupZip],
+    ['🔎 Conferir um arquivo de backup', chooseBackupToInspect],
+    ['🔖 Salvar página da web no caderno (favorito)', openBookmarkletModal],
+    ['📥 Trazer notas deste aparelho para a nuvem', () => runLocalMigration(true)]
+  ].forEach(([label, fn]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn-ghost btn-block';
+    b.style.textAlign = 'left';
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    sec.appendChild(b);
+  });
+  const bio = webAuthnData();
+  const bioP = document.createElement('p');
+  bioP.className = 'muted';
+  bioP.textContent = bio && bio.credentialId
+    ? (bio.prf
+      ? '👆 Digital neste aparelho: proteção reforçada ativa. Senhas de nota lembradas só abrem com a sua digital; o segredo não fica guardado.'
+      : '👆 Digital neste aparelho: destrava o PIN. Sem a proteção reforçada do navegador, senhas de nota não ficam lembradas aqui.')
+    : '👆 Digital neste aparelho: ainda não ativada (veja “Segurança neste aparelho” acima).';
+  sec.appendChild(bioP);
+  wrap.appendChild(sec);
+};
+const _extraPaletteCommands5 = extraPaletteCommands;
+extraPaletteCommands = function () {
+  const commands = _extraPaletteCommands5();
+  commands.push(
+    { kind: 'Ação', label: '📦 Backup completo (notas + arquivos do Drive)', run: exportCompleteBackupZip },
+    { kind: 'Ação', label: '🔎 Conferir um arquivo de backup', run: chooseBackupToInspect },
+    { kind: 'Ação', label: '🔖 Salvar página da web no caderno (favorito)', run: openBookmarkletModal },
+    { kind: 'Ação', label: '✂️ Dividir esta nota grande em partes', run: () => {
+      const n = currentNote();
+      if (n) splitNoteIntoParts(n.id);
+      else toast('Abra uma nota primeiro.');
+    } }
+  );
+  return commands;
+};
+
+/* ---------- barra de formatação acima do teclado virtual ---------- */
+function initKeyboardToolbar() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const update = () => {
+    const keyboard = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    const open = keyboard > 120 && editorHasFocus();
+    document.body.classList.toggle('kb-open', open);
+    document.documentElement.style.setProperty('--kb-offset', keyboard + 'px');
+  };
+  vv.addEventListener('resize', update);
+  vv.addEventListener('scroll', update);
+  document.addEventListener('focusin', update);
+  document.addEventListener('focusout', () => setTimeout(update, 80));
+  update();
+}
+function initRound5() {
+  migrateLegacyBiometricSecret();
+  mergeLocalOnlyNotes();
+  initKeyboardToolbar();
+  if (state.mode === 'local') {
+    maybeAutoCleanTrash();
+  }
+}
+document.addEventListener('DOMContentLoaded', initRound5);

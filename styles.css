@@ -1325,3 +1325,37 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
   .pdf-preview { height: 62vh; }
   .backup-notice { bottom: 12px; }
 }
+
+/* Quinta leva: nota só neste aparelho, favorito e teclado virtual */
+.local-only-badge {
+  display: inline-block;
+  margin: 2px 0 4px 28px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #fff3cd;
+  color: #664d03;
+  font-size: 12px;
+  font-weight: 600;
+}
+.bookmarklet-link {
+  display: inline-block;
+  margin: 8px 8px 8px 0;
+  padding: 10px 16px;
+  border-radius: 10px;
+  text-decoration: none;
+  cursor: grab;
+}
+@media (max-width: 900px) {
+  body.kb-open .toolbar {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(var(--kb-offset, 0px) + 6px);
+    z-index: 70;
+    border-radius: 12px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+  }
+  body.kb-open #editor-body {
+    padding-bottom: 84px;
+  }
+}

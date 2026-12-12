@@ -100,3 +100,41 @@ const ALLOWED_EMAILS = ["voce@gmail.com"];
 - **Modo local:** se o Firebase não estiver configurado, o app funciona
   mesmo assim, salvando as notas só neste navegador. O aviso na tela de
   login informa isso claramente.
+
+## Travar as regras no seu e-mail (recomendado)
+
+O arquivo `firestore.rules` desta pasta foi atualizado para aceitar
+**somente** a sua conta (`wacacio2020@gmail.com`, e-mail verificado) e
+somente na sua própria pasta de dados. Antes, qualquer conta Google
+podia criar dados no seu projeto (na pasta dela, sem ver suas notas),
+consumindo a sua cota gratuita.
+
+**Importante:** o arquivo novo só passa a valer depois que você colar e
+publicar no console. Enquanto isso, valem as regras antigas que já
+estão publicadas lá — suas notas continuam funcionando do mesmo jeito.
+
+### Passo a passo (2 minutos)
+
+1. Abra https://console.firebase.google.com e entre com a sua conta.
+2. Abra o projeto do Caderno Verde.
+3. Menu **Build → Firestore Database → aba Rules (Regras)**.
+4. **Antes de mexer:** copie todo o texto atual das regras e guarde num
+   arquivo ou nota. Esse é o seu caminho de volta.
+5. Apague o conteúdo e cole todo o conteúdo do arquivo
+   `firestore.rules` desta pasta.
+6. Clique em **Publish (Publicar)** e confirme.
+7. Abra o Caderno Verde, entre com o seu Google e confira que as notas
+   carregam e salvam (crie uma nota de teste e apague depois).
+
+### Se algo der errado (voltar atrás)
+
+Se as notas pararem de carregar ou salvar depois da troca:
+
+1. Volte em **Firestore Database → Rules**.
+2. Apague o conteúdo e cole de volta o texto antigo que você guardou
+   no passo 4 (ou use o histórico de versões das regras no próprio
+   console, se aparecer).
+3. Clique em **Publish** e recarregue o Caderno Verde.
+
+Nada é apagado ao trocar as regras: elas só controlam quem pode ler e
+escrever. Suas notas continuam guardadas do mesmo jeito.
