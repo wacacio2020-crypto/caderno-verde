@@ -1359,3 +1359,35 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
     padding-bottom: 84px;
   }
 }
+
+/* Celular: um painel ocupando a largura toda (2026-12-12).
+ * As larguras de coluna salvas no computador são aplicadas pelo app.js
+ * como variáveis inline no <html> (--list-width em px), e variável
+ * inline vence a regra ":root { --list-width: 100% }" da media query —
+ * por isso a lista ficava com 340px e sobrava uma faixa vazia à
+ * direita no celular. Aqui a largura do painel é forçada para 100%
+ * só no celular; no desktop as colunas redimensionáveis seguem
+ * usando as variáveis normalmente. */
+@media (max-width: 900px) {
+  .app { width: 100%; max-width: 100vw; }
+  .list-pane {
+    width: 100% !important;
+    flex: 1 1 auto;
+    min-width: 0;
+    border-right: none;
+  }
+  .editor-pane {
+    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100vw;
+  }
+  .sidebar {
+    width: min(320px, 88vw) !important;
+    max-width: 88vw;
+  }
+  /* Com o menu aberto, a lista continua visível atrás da gaveta
+   * (sem faixa vazia à direita). */
+  body[data-mobile-panel="sidebar"] .list-pane { display: flex !important; }
+  body { overflow-x: clip; }
+}
