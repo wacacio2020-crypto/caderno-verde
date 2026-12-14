@@ -1,5 +1,6 @@
 /* Caderno Verde — versão independente (estática, sem build)
- * Login Google + Firestore quando o Firebase está configurado;
+ * Abre sempre na tela de bloqueio (PIN/biometria). O Google serve só
+ * para sincronizar (Firestore), depois de desbloquear;
  * localStorage como fallback quando não está.
  * Layout estilo Evernote (3 colunas), PWA, offline, Kanban, versões,
  * notas com senha, importação/exportação, paleta de comandos e blocos ricos.
@@ -10,7 +11,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-1';
+const APP_VERSION = '2026-12-14-2';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -483,45 +484,65 @@ function emailDeniedMessage() {
     ? 'Este e-mail não está autorizado a abrir o Caderno Verde.'
     : 'O Caderno Verde ainda não tem nenhum e-mail autorizado configurado, então o login está fechado por segurança. Configure o e-mail do dono e tente de novo.';
 }
+/* O Google é só sincronização, nunca porta de entrada: este botão só
+ * existe dentro do aplicativo, depois de desbloquear com PIN/biometria. */
 async function signInGoogle() {
-  const err = $('#login-error'); err.classList.add('hidden');
+  if (!state.pinUnlocked) { showLockScreen(); return; }
+  if (!FIREBASE_READY || !auth) {
+    toast('A nuvem não está disponível agora. Suas notas continuam neste aparelho; tente sincronizar quando a internet voltar.');
+    return;
+  }
   try {
     const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     const cred = await auth.signInWithPopup(provider);
     if (!emailAllowed(cred.user.email)) {
       await auth.signOut();
-      err.textContent = emailDeniedMessage();
-      err.classList.remove('hidden');
+      toast(emailDeniedMessage());
       return;
     }
+    toast('☁️ Sincronização com o Google ligada.');
     // onAuthStateChanged assume a partir daqui.
   } catch (e) {
-    err.textContent = 'Não foi possível entrar com o Google. Verifique se o login Google está ativo no Firebase e tente de novo.';
-    err.classList.remove('hidden');
+    toast('Não foi possível conectar o Google para sincronizar. Verifique a internet e tente de novo.');
     console.error(e);
   }
+}
+function updateGoogleSyncButton() {
+  const btn = $('#btn-google-sync');
+  if (!btn) return;
+  if (state.mode === 'cloud' && state.user && state.user.email) {
+    btn.textContent = '☁️ Sincronização ligada (' + state.user.email + ')';
+    btn.title = 'Reconectar a conta Google da sincronização';
+  } else {
+    btn.textContent = '☁️ Conectar Google para sincronizar';
+    btn.title = 'Conectar a conta Google só para sincronizar na nuvem';
+  }
+  btn.disabled = !FIREBASE_READY;
+  if (!FIREBASE_READY) btn.title = 'A nuvem não está disponível agora';
 }
 async function signOut() {
   state.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   state.unsubscribers = [];
   if (auth) { try { await auth.signOut(); } catch (e) {} }
   state.user = null; state.notes = []; state.notebooks = []; state.openNoteId = null;
+  state.mode = 'local';
   state.pinUnlocked = false;
-  try { sessionStorage.removeItem('cv-pin-unlocked'); } catch (e) {}
   Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
   Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
   clearDriveCaches();
-  showLogin();
+  updateGoogleSyncButton();
+  showLockScreen();
 }
 function enterApp(user, mode) {
   state.mode = mode;
   state.user = user;
-  $('#login-screen').classList.add('hidden');
   $('#user-name').textContent = user.name || user.email || 'Modo local';
   const photo = $('#user-photo');
   if (user.photo) { photo.src = user.photo; photo.classList.remove('hidden'); }
   else photo.classList.add('hidden');
   updateSyncStatus();
+  updateGoogleSyncButton();
   if (mode === 'local') {
     const data = loadLocal();
     state.notebooks = data.notebooks; state.notes = data.notes;
@@ -530,41 +551,224 @@ function enterApp(user, mode) {
   if (mode === 'local') restoreSession();
   renderAll();
   checkPinGate();
-  checkBackupReminder();
+  if (state.pinUnlocked) checkBackupReminder();
 }
-function showLogin() {
-  $('#app').classList.add('hidden');
-  $('#pin-screen').classList.add('hidden');
-  $('#login-screen').classList.remove('hidden');
-  $('#firebase-warning').classList.toggle('hidden', FIREBASE_READY);
-  $('#btn-local').classList.toggle('hidden', false);
+
+/* ---------------- tela de bloqueio (PIN + biometria) ----------------
+ * É a primeira coisa ao abrir, sempre, em qualquer aparelho — web,
+ * aplicativo ou computador. Sem PIN cadastrado neste aparelho, o
+ * primeiro passo é criar o PIN (e, se quiser, a biometria). O
+ * desbloqueio vale só enquanto o aplicativo está aberto: fechar e
+ * abrir pede de novo. Nada de nota, título ou conteúdo atrás dela. */
+const PIN_ATTEMPTS_KEY = 'caderno-verde-pin-attempts-v1';
+let lockSetupRecovery = false;  // identidade confirmada: criar PIN novo
+let lockBiometricStep = false;  // PIN criado: oferecer a biometria
+let pinLockoutTimer = null;
+function lockScreenMode() {
+  if (lockBiometricStep) return 'biometric';
+  if (!pinHash() || lockSetupRecovery) return 'setup';
+  return 'unlock';
 }
-/* PIN: se há PIN neste aparelho e a sessão ainda não foi desbloqueada,
- * mostra a tela de PIN em vez do app. O PIN só protege este aparelho. */
-function checkPinGate() {
-  if (!pinHash()) { $('#app').classList.remove('hidden'); return; }
-  let unlocked = false;
-  try { unlocked = sessionStorage.getItem('cv-pin-unlocked') === '1'; } catch (e) {}
-  if (unlocked) { state.pinUnlocked = true; $('#app').classList.remove('hidden'); return; }
-  $('#app').classList.add('hidden');
+function pinAttempts() {
+  try {
+    const a = JSON.parse(localStorage.getItem(PIN_ATTEMPTS_KEY) || 'null');
+    if (a && typeof a.count === 'number') return a;
+  } catch (e) {}
+  return { count: 0, until: 0 };
+}
+function savePinAttempts(a) {
+  try { localStorage.setItem(PIN_ATTEMPTS_KEY, JSON.stringify(a)); } catch (e) {}
+}
+function pinWaitSeconds() {
+  return Math.max(0, Math.ceil((pinAttempts().until - Date.now()) / 1000));
+}
+function setLockError(msg) {
+  const err = $('#pin-error');
+  if (!err) return;
+  err.textContent = msg || '';
+  err.classList.toggle('hidden', !msg);
+}
+function updateLockScreen() {
+  const mode = lockScreenMode();
+  const show = (id, on) => { const el = $(id); if (el) el.classList.toggle('hidden', !on); };
+  $('#lock-title').textContent = 'Caderno Verde';
+  $('#lock-sub').textContent =
+    mode === 'setup'
+      ? (lockSetupRecovery
+        ? 'Identidade confirmada. Crie um PIN novo para este aparelho.'
+        : 'Primeira vez neste aparelho: crie um PIN. É ele que abre o caderno daqui em diante.')
+      : mode === 'biometric'
+        ? 'PIN criado. Quer abrir também com a digital ou o rosto deste aparelho?'
+        : 'Digite o PIN ou use a digital/rosto para abrir o caderno.';
+  show('#pin-input', mode === 'unlock');
+  show('#pin-new', mode === 'setup');
+  show('#pin-new-confirm', mode === 'setup');
+  show('#btn-pin-unlock', mode === 'unlock');
+  show('#btn-pin-create', mode === 'setup');
+  show('#btn-biometric-setup', mode === 'biometric');
+  show('#btn-biometric-skip', mode === 'biometric');
+  show('#btn-pin-forgot', mode === 'unlock');
+  if (mode !== 'unlock') show('#btn-pin-biometric', false);
+  else if (typeof refreshBiometricButtons === 'function') refreshBiometricButtons();
+  // Espera crescente depois de PIN errado: botão e campo travados,
+  // com a contagem na tela. Nenhum dado é apagado.
+  clearInterval(pinLockoutTimer);
+  const applyWait = () => {
+    const wait = mode === 'unlock' ? pinWaitSeconds() : 0;
+    const input = $('#pin-input'), btn = $('#btn-pin-unlock');
+    if (input) input.disabled = wait > 0;
+    if (btn) btn.disabled = wait > 0;
+    if (wait > 0) {
+      setLockError('PIN incorreto várias vezes. Aguarde ' + wait + ' segundo' + (wait === 1 ? '' : 's') + ' para tentar de novo. Suas notas estão guardadas.');
+    }
+    return wait;
+  };
+  if (applyWait() > 0) {
+    pinLockoutTimer = setInterval(() => {
+      if (applyWait() <= 0) {
+        clearInterval(pinLockoutTimer);
+        setLockError('');
+        const input = $('#pin-input'); if (input) input.focus();
+      }
+    }, 500);
+  }
+}
+function showLockScreen() {
+  const app = $('#app');
+  app.classList.add('hidden');
+  app.setAttribute('aria-hidden', 'true');
+  try { app.inert = true; } catch (e) {}
   $('#pin-screen').classList.remove('hidden');
-  const input = $('#pin-input'); input.value = ''; $('#pin-error').classList.add('hidden');
-  setTimeout(() => input.focus(), 50);
+  updateLockScreen();
+  const mode = lockScreenMode();
+  const focusId = mode === 'setup' ? '#pin-new' : mode === 'unlock' ? '#pin-input' : '#btn-biometric-setup';
+  setTimeout(() => { const el = $(focusId); if (el && !el.disabled) el.focus(); }, 50);
+}
+/* Nome antigo mantido: "mostrar login" hoje é mostrar o bloqueio.
+ * Não existe mais tela de entrar com o Google. */
+function showLogin() { showLockScreen(); }
+function checkPinGate() {
+  if (state.pinUnlocked && pinHash() && !lockSetupRecovery && !lockBiometricStep) {
+    $('#pin-screen').classList.add('hidden');
+    const app = $('#app');
+    app.classList.remove('hidden');
+    app.removeAttribute('aria-hidden');
+    try { app.inert = false; } catch (e) {}
+    return;
+  }
+  state.pinUnlocked = false;
+  showLockScreen();
+}
+async function finishUnlock(msg) {
+  state.pinUnlocked = true;
+  lockSetupRecovery = false;
+  lockBiometricStep = false;
+  savePinAttempts({ count: 0, until: 0 });
+  clearInterval(pinLockoutTimer);
+  setLockError('');
+  ['#pin-input', '#pin-new', '#pin-new-confirm'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
+  if (!state.user) enterApp({ name: 'Modo local', email: '' }, 'local');
+  else checkPinGate();
+  updateGoogleSyncButton();
+  if (typeof armAutoLock === 'function') armAutoLock();
+  if (typeof applyUrlParams === 'function') applyUrlParams();
+  if (state.mode === 'local' && typeof maybeShowWelcome === 'function') maybeShowWelcome();
+  checkBackupReminder();
+  if (typeof checkRemindersNow === 'function') checkRemindersNow();
+  if (msg) toast(msg);
 }
 async function unlockWithPin() {
+  if (pinWaitSeconds() > 0) { updateLockScreen(); return; }
   const input = $('#pin-input');
   if (await verifyPin(input.value || '', pinHash())) {
-    state.pinUnlocked = true;
-    try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
-    $('#pin-screen').classList.add('hidden');
-    $('#app').classList.remove('hidden');
-    toast('Caderno desbloqueado.');
-  } else {
-    const err = $('#pin-error');
-    err.textContent = 'PIN incorreto. Tente de novo.';
-    err.classList.remove('hidden');
-    input.value = ''; input.focus();
+    await finishUnlock('Caderno desbloqueado.');
+    return;
   }
+  const a = pinAttempts();
+  a.count += 1;
+  // 1ª e 2ª vez: só avisa. Da 3ª em diante, espera que dobra:
+  // 30s, 1min, 2min… até 15 minutos. Sem apagar nada.
+  const wait = a.count < 3 ? 0 : Math.min(900, 30 * Math.pow(2, a.count - 3));
+  a.until = Date.now() + wait * 1000;
+  savePinAttempts(a);
+  input.value = '';
+  if (wait > 0) updateLockScreen();
+  else {
+    setLockError('PIN incorreto. Tente de novo.' +
+      (a.count === 2 ? ' Na próxima tentativa errada, haverá uma espera.' : ''));
+    input.focus();
+  }
+}
+async function createPinFromLock() {
+  const pin = ($('#pin-new').value || '').trim();
+  const again = ($('#pin-new-confirm').value || '').trim();
+  if (!/^\d{4,12}$/.test(pin)) { setLockError('O PIN precisa ter de 4 a 12 dígitos (só números).'); return; }
+  if (pin !== again) { setLockError('Os dois PINs não são iguais. Digite de novo.'); return; }
+  if (!safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN')) {
+    setLockError('Não foi possível guardar o PIN neste aparelho (armazenamento cheio). Libere espaço e tente de novo.');
+    return;
+  }
+  lockSetupRecovery = false;
+  savePinAttempts({ count: 0, until: 0 });
+  setLockError('');
+  const hasBio = !!(typeof webAuthnData === 'function' && webAuthnData() && webAuthnData().credentialId);
+  const bioOk = !hasBio && typeof biometricAvailable === 'function' && await biometricAvailable();
+  if (bioOk) {
+    lockBiometricStep = true;
+    showLockScreen();
+  } else {
+    await finishUnlock('PIN criado. Caderno desbloqueado.');
+  }
+}
+/* Esqueci o PIN: a saída exige provar que é o dono entrando na conta
+ * Google dele (o Google pede a senha da conta — não é um clique só,
+ * porque pedimos login de novo). Confirmado, cria um PIN novo.
+ * Sem conta Google/internet não há como provar: o PIN continua. */
+async function forgotPin() {
+  if (!FIREBASE_READY || !auth) {
+    setLockError('Para recuperar, é preciso confirmar sua identidade com a sua conta Google, e a nuvem não está disponível agora. Verifique a internet e tente de novo — o PIN continua valendo.');
+    return;
+  }
+  setLockError('Abrindo o Google para você confirmar que é você (ele vai pedir a senha da sua conta)…');
+  try {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'login' });
+    let user = null;
+    if (auth.currentUser) {
+      const cred = await auth.currentUser.reauthenticateWithPopup(provider);
+      user = cred.user;
+    } else {
+      const cred = await auth.signInWithPopup(provider);
+      user = cred.user;
+    }
+    if (!user || !emailAllowed(user.email)) {
+      if (auth.currentUser) { try { await auth.signOut(); } catch (e) {} }
+      setLockError(emailDeniedMessage() + ' O PIN continua valendo.');
+      return;
+    }
+    lockSetupRecovery = true;
+    setLockError('');
+    showLockScreen();
+    toast('Identidade confirmada. Crie um PIN novo.');
+  } catch (e) {
+    console.error(e);
+    setLockError('Não foi possível confirmar sua identidade no Google. O PIN continua valendo — tente de novo quando der.');
+  }
+}
+/* Bloquear agora / trava automática: salva o que estiver aberto,
+ * fecha as notas com senha e volta para a tela de bloqueio. */
+async function lockAppNow(msg) {
+  if (!pinHash()) { showLockScreen(); return; }
+  if (state.openNoteId) { try { await saveOpenNote(); } catch (e) {} }
+  state.pinUnlocked = false;
+  lockBiometricStep = false;
+  Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
+  Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
+  try { prfSecretMemory = null; } catch (e) {}
+  closeModal(); closePalette();
+  showLockScreen();
+  if (state.openNoteId) renderEditor();
+  if (msg) toast(msg);
 }
 
 /* ---------------- dados ---------------- */
@@ -803,6 +1007,7 @@ function viewTitle() {
   return 'Notas';
 }
 function checkBackupReminder() {
+  if (!state.pinUnlocked) return; // bloqueado: nenhum aviso por cima
   if (!state.settings.backupReminder) return;
   const today = new Date();
   const day = today.getDay();
@@ -2346,7 +2551,7 @@ function openSettingsModal() {
     '</select></label>' +
     '<p class="muted">Último backup: ' + (s.lastBackupAt ? fmtDateTime(s.lastBackupAt) : 'nunca') + '</p>';
   const pinSection = document.createElement('div');
-  pinSection.innerHTML = '<h3>PIN deste aparelho</h3><p class="muted">O PIN pede a senha toda vez que o app abre neste aparelho. Ele não viaja para a nuvem e não protege as notas no Firestore — para proteger uma nota, use “Proteger com senha” na nota.</p>' +
+  pinSection.innerHTML = '<h3>🔒 Bloqueio deste aparelho (PIN e biometria)</h3><p class="muted">O Caderno Verde abre sempre na tela de bloqueio, pedindo PIN ou digital/rosto. O Google serve só para sincronizar na nuvem, depois de desbloquear — ninguém entra só clicando nele. O PIN é deste aparelho e não viaja para a nuvem.</p>' +
     '<label>Novo PIN (4 a 12 dígitos)<input id="m-set-pin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>';
   const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'btn-primary';
   pinBtn.textContent = pinHash() ? 'Trocar PIN' : 'Ativar PIN';
@@ -2356,13 +2561,15 @@ function openSettingsModal() {
     safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN');
     closeModal(); toast('PIN ativado neste aparelho.');
   });
-  const pinRemove = document.createElement('button'); pinRemove.type = 'button'; pinRemove.className = 'btn-ghost';
-  pinRemove.textContent = 'Remover PIN';
-  pinRemove.addEventListener('click', () => {
-    try { localStorage.removeItem(PIN_KEY); } catch (e) {}
-    closeModal(); toast('PIN removido deste aparelho.');
-  });
-  pinSection.appendChild(pinBtn); pinSection.appendChild(pinRemove);
+  const syncBtn = document.createElement('button'); syncBtn.type = 'button'; syncBtn.className = 'btn-ghost';
+  syncBtn.textContent = state.mode === 'cloud'
+    ? '☁️ Sincronização com o Google ligada (reconectar)'
+    : '☁️ Conectar Google para sincronizar';
+  syncBtn.addEventListener('click', () => { closeModal(); signInGoogle(); });
+  const lockNowBtn = document.createElement('button'); lockNowBtn.type = 'button'; lockNowBtn.className = 'btn-ghost';
+  lockNowBtn.textContent = '🔒 Bloquear agora';
+  lockNowBtn.addEventListener('click', () => { closeModal(); lockAppNow('Caderno bloqueado.'); });
+  pinSection.appendChild(pinBtn); pinSection.appendChild(syncBtn); pinSection.appendChild(lockNowBtn);
   const backupBtn = document.createElement('button'); backupBtn.type = 'button'; backupBtn.className = 'btn-primary';
   backupBtn.textContent = '💾 Fazer backup agora (ZIP)';
   backupBtn.addEventListener('click', () => { exportBackupZip(); });
@@ -2399,6 +2606,8 @@ function paletteCommands() {
     { kind: 'Ação', label: 'Importar (Evernote / backup)', run: () => $('#import-file').click() },
     { kind: 'Ação', label: 'Gerenciar etiquetas', run: () => openTagsModal() },
     { kind: 'Ação', label: 'Configurações', run: () => openSettingsModal() },
+    { kind: 'Ação', label: 'Bloquear agora (PIN/biometria)', run: () => lockAppNow('Caderno bloqueado.') },
+    { kind: 'Ação', label: 'Conectar Google para sincronizar', run: () => signInGoogle() },
     { kind: 'Ação', label: 'Instalar aplicativo (PWA)', run: () => installPwa() }
   ];
   state.notebooks.forEach((nb) => cmds.push({ kind: 'Caderno', label: (nb.icon || '📗') + ' ' + nb.name, run: () => { state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll(); } }));
@@ -2526,37 +2735,20 @@ async function toggleAudioRecording(btn) {
 
 /* ---------------- eventos ---------------- */
 function bindEvents() {
-  $('#btn-google').addEventListener('click', signInGoogle);
-  $('#btn-local').addEventListener('click', () => enterApp({ name: 'Modo local', email: '' }, 'local'));
+  $('#btn-google-sync').addEventListener('click', signInGoogle);
+  $('#btn-lock-now').addEventListener('click', () => lockAppNow('Caderno bloqueado.'));
   $('#btn-logout').addEventListener('click', signOut);
   $('#btn-pin-unlock').addEventListener('click', unlockWithPin);
   $('#pin-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockWithPin(); });
-  $('#btn-pin-forgot').addEventListener('click', async () => {
-    // Remover o PIN exige provar que é o dono: no modo nuvem, entrar de novo
-    // com o Google. Sem isso, qualquer pessoa com o aparelho na mão removeria.
-    if (state.mode === 'cloud' && auth && auth.currentUser) {
-      if (!(await appConfirm('Para remover o PIN, confirme que é você entrando de novo com o Google. Continuar?', { title: 'Remover o PIN', okText: 'Continuar' }))) return;
-      try {
-        const provider = new firebase.auth.GoogleAuthProvider();
-        await auth.currentUser.reauthenticateWithPopup(provider);
-      } catch (e) {
-        toast('Não foi possível confirmar sua identidade. O PIN continua ativo.');
-        return;
-      }
-    } else {
-      // Modo local não tem conta para confirmar: pede a palavra REMOVER,
-      // para pelo menos não ser um toque acidental. (Limitação documentada
-      // nas configurações: no modo local o PIN é só uma porteira.)
-      const typed = await appPrompt('Modo local: para remover o PIN deste aparelho, digite REMOVER:', '', { title: 'Remover o PIN', okText: 'Remover PIN' });
-      if ((typed || '').trim().toUpperCase() !== 'REMOVER') { toast('PIN mantido.'); return; }
-    }
-    try { localStorage.removeItem(PIN_KEY); } catch (e) {}
-    state.pinUnlocked = true;
-    try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
-    $('#pin-screen').classList.add('hidden');
-    $('#app').classList.remove('hidden');
-    toast('PIN removido deste aparelho.');
+  $('#btn-pin-create').addEventListener('click', createPinFromLock);
+  $('#pin-new-confirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') createPinFromLock(); });
+  $('#btn-biometric-setup').addEventListener('click', async () => {
+    const ok = await registerBiometric();
+    if (ok) await finishUnlock('Digital/rosto ativado. Caderno desbloqueado.');
+    else setLockError('Não deu para ativar a digital/rosto agora. Você pode entrar só com o PIN e ativar depois nas configurações.');
   });
+  $('#btn-biometric-skip').addEventListener('click', () => finishUnlock('Caderno desbloqueado.'));
+  $('#btn-pin-forgot').addEventListener('click', forgotPin);
   $('#btn-menu').addEventListener('click', () => {
     $('#sidebar').classList.add('open');
     document.body.dataset.mobilePanel = 'sidebar';
@@ -2875,6 +3067,7 @@ function bindEvents() {
   window.addEventListener('online', updateNetStatus);
   window.addEventListener('offline', updateNetStatus);
   document.addEventListener('keydown', (e) => {
+    if (!state.pinUnlocked) return; // bloqueado: nenhum atalho abre nada
     const mod = e.ctrlKey || e.metaKey;
     if (shortcutMatches(e, shortcutFor('palette'))) { e.preventDefault(); openPalette(); return; }
     if (e.key === 'Escape') { closePalette(); closeModal(); closeOverlays(); return; }
@@ -2900,64 +3093,55 @@ function bindEvents() {
   };
   window.addEventListener('beforeunload', flushOnHide);
   window.addEventListener('pagehide', flushOnHide);
+  let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushOnHide();
-    else checkRemindersNow();
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); flushOnHide(); }
+    else {
+      // Voltou para o aplicativo depois do tempo da trava automática:
+      // pede PIN/biometria de novo.
+      if (state.pinUnlocked && prefs.autoLockMin && hiddenAt &&
+          Date.now() - hiddenAt >= prefs.autoLockMin * 60 * 1000) {
+        lockAppNow('Caderno travado: passou o tempo da trava automática.');
+        return;
+      }
+      checkRemindersNow();
+    }
   });
 }
 
 /* ---------------- boot ---------------- */
 function boot() {
-  // Mostra a tela de login imediatamente: antes, a página ficava em branco
-  // (as duas telas nascem ocultas) enquanto aguardava o Firebase confirmar
-  // se já havia um usuário logado — e se essa confirmação demorasse ou não
-  // chegasse, o login nunca aparecia. Com o login já visível, o Firebase
-  // apenas troca para o app quando confirma um usuário logado.
+  // A tela de bloqueio já nasce visível no HTML: é a primeira coisa
+  // ao abrir, sempre. A conta Google (se já estiver conectada) só
+  // sincroniza por trás dela; as notas só aparecem depois do PIN
+  // ou da biometria.
   try { bindEvents(); initExtras(); } catch (e) { console.error('Falha ao ligar os botões:', e); }
   updateNetStatus();
   registerServiceWorker();
-  showLogin();
+  showLockScreen();
   if (FIREBASE_READY && initFirebase()) {
     auth.onAuthStateChanged((user) => {
       if (user) {
         if (!emailAllowed(user.email)) {
-          signOut();
-          const err = $('#login-error');
-          err.textContent = emailDeniedMessage();
-          err.classList.remove('hidden');
+          auth.signOut().catch(() => {});
+          if (!state.user) enterApp({ name: 'Modo local', email: '' }, 'local');
+          setLockError(emailDeniedMessage());
           return;
         }
         enterApp({ uid: user.uid, name: user.displayName, email: user.email, photo: user.photoURL }, 'cloud');
         subscribeCloud();
-      } else {
-        showLogin();
+      } else if (!state.user || state.mode === 'cloud') {
+        // Sem conta conectada: modo local atrás do bloqueio. Conectar
+        // o Google para sincronizar é dentro do app, já desbloqueado.
+        enterApp({ name: 'Modo local', email: '' }, 'local');
       }
+      updateGoogleSyncButton();
     });
-  } else if (CFG.CONFIGURED) {
-    // Configurado, mas o SDK não carregou (sem internet na 1ª abertura, por
-    // exemplo): avisa com honestidade em vez de fingir que não há notas.
-    $('#btn-google').disabled = true;
-    $('#btn-google').title = 'A nuvem não carregou. Verifique a internet e recarregue.';
-    const warn = $('#firebase-warning');
-    if (warn) {
-      warn.classList.remove('hidden');
-      $('#firebase-warning-title').textContent = 'A nuvem não carregou desta vez.';
-      $('#firebase-warning-text').textContent =
-        'Suas notas continuam guardadas na nuvem — nada foi perdido. ' +
-        'Verifique a internet e recarregue a página para entrar com o Google. ' +
-        'Se preferir, use o aparelho sem login por enquanto (as notas daqui podem ser levadas para a nuvem depois).';
-    }
   } else {
-    // Sem Firebase: o login com Google não funciona; o modo local é o caminho.
-    $('#btn-google').disabled = true;
-    $('#btn-google').title = 'A nuvem ainda não foi ativada neste caderno';
-    const warn = $('#firebase-warning');
-    if (warn) {
-      warn.classList.remove('hidden');
-      $('#firebase-warning-title').textContent = 'A nuvem ainda não foi ativada.';
-      $('#firebase-warning-text').textContent =
-        'Você pode usar o Caderno Verde neste aparelho: as notas ficam salvas só aqui e não sincronizam.';
-    }
+    // Sem nuvem (sem internet na 1ª abertura ou Firebase não
+    // configurado): modo local atrás do bloqueio, sem perder nada.
+    enterApp({ name: 'Modo local', email: '' }, 'local');
+    updateGoogleSyncButton();
   }
 }
 document.addEventListener('DOMContentLoaded', boot);
@@ -4700,7 +4884,8 @@ async function refreshBiometricButtons() {
   const available = await biometricAvailable();
   const data = webAuthnData();
   const pinBtn = $('#btn-pin-biometric');
-  if (pinBtn) pinBtn.classList.toggle('hidden', !(available && data && data.credentialId));
+  if (pinBtn) pinBtn.classList.toggle('hidden',
+    !(available && data && data.credentialId && lockScreenMode() === 'unlock'));
   const noteBtn = $('#btn-unlock-biometric');
   const n = currentNote();
   const hasSaved = !!(data && data.notePasswords && n && data.notePasswords[n.id]);
@@ -4712,18 +4897,9 @@ let autoLockTimer = null;
 function armAutoLock() {
   clearTimeout(autoLockTimer);
   if (!prefs.autoLockMin) return;
-  autoLockTimer = setTimeout(async () => {
-    if (!pinHash()) return;
-    if ($('#app').classList.contains('hidden')) return;
-    try { sessionStorage.removeItem('cv-pin-unlocked'); } catch (e) {}
-    state.pinUnlocked = false;
-    if (state.openNoteId) await saveOpenNote();
-    // Travar de verdade: notas com senha voltam a ficar fechadas.
-    Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
-    Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
-    checkPinGate();
-    if (state.openNoteId) renderEditor();
-    toast('Caderno travado por inatividade.');
+  autoLockTimer = setTimeout(() => {
+    if (!pinHash() || !state.pinUnlocked) return;
+    lockAppNow('Caderno travado por inatividade.');
   }, prefs.autoLockMin * 60 * 1000);
 }
 
@@ -4788,7 +4964,7 @@ function appendSettingsExtras(wrap) {
     '<label>Travar automaticamente depois de parado<select id="m-pref-autolock">' +
     [[0, 'Nunca'], [5, '5 minutos'], [15, '15 minutos'], [30, '30 minutos']]
       .map(([v, l]) => '<option value="' + v + '"' + (Number(prefs.autoLockMin) === v ? ' selected' : '') + '>' + l + '</option>').join('') +
-    '</select></label><p class="muted">A trava automática usa o PIN deste aparelho (ative o PIN acima).</p>';
+    '</select></label><p class="muted">Ao voltar depois desse tempo, ou ao fechar e abrir, o caderno pede PIN ou digital/rosto de novo.</p>';
   const bioBtn = document.createElement('button');
   bioBtn.type = 'button'; bioBtn.className = 'btn-primary';
   bioBtn.textContent = hasBio ? '👆 Digital/rosto já ativado (reativar)' : '👆 Ativar digital / rosto';
@@ -5163,13 +5339,11 @@ function initExtras() {
   // Digital/rosto: PIN e nota com senha.
   on('#btn-pin-biometric', 'click', async () => {
     if (await verifyBiometric()) {
-      state.pinUnlocked = true;
-      try { sessionStorage.setItem('cv-pin-unlocked', '1'); } catch (e) {}
-      $('#pin-screen').classList.add('hidden');
-      $('#app').classList.remove('hidden');
-      toast('Caderno desbloqueado com a digital/rosto.');
-      armAutoLock();
-    } else toast('Digital/rosto não reconhecido. Use o PIN.');
+      await finishUnlock('Caderno desbloqueado com a digital/rosto.');
+    } else {
+      setLockError('Digital/rosto não reconhecido ou cancelado. Digite o PIN para entrar.');
+      const input = $('#pin-input'); if (input) input.focus();
+    }
   });
   on('#btn-unlock-biometric', 'click', async () => {
     const n = currentNote(); if (!n) return;
@@ -6438,6 +6612,7 @@ function maybeMigrateLocalNotes() {
 
 /* ---------------- boas-vindas (primeiro uso) ---------------- */
 function maybeShowWelcome() {
+  if (!state.pinUnlocked) return; // só depois de desbloquear
   let seen = false;
   try { seen = !!localStorage.getItem('caderno-verde-welcome-v1'); } catch (e) {}
   if (seen) return;
@@ -6447,7 +6622,7 @@ function maybeShowWelcome() {
     '<div class="welcome-steps">' +
     '<div class="step"><span class="step-num">1</span><span><strong>Crie notas</strong> com o botão verde “+ Nova nota” ou a tecla Alt+N. Tudo salva sozinho.</span></div>' +
     '<div class="step"><span class="step-num">2</span><span><strong>Organize</strong> em cadernos (dá para ter subcadernos) e etiquetas, e ache tudo pela busca — ela entende várias palavras e filtros como <em>tag:casa</em>.</span></div>' +
-    '<div class="step"><span class="step-num">3</span><span><strong>Suas notas sincronizam</strong> entre celular e computador com o seu login Google. Só você abre este caderno.</span></div>' +
+    '<div class="step"><span class="step-num">3</span><span><strong>Suas notas sincronizam</strong> entre celular e computador pelo Google, depois de desbloquear com PIN ou digital/rosto. Só você abre este caderno.</span></div>' +
     '</div>';
   const example = document.createElement('button');
   example.type = 'button'; example.className = 'btn-primary';
@@ -6499,6 +6674,7 @@ function readUrlParams() {
   } catch (e) {}
 }
 function applyUrlParams() {
+  if (!state.pinUnlocked) return; // espera desbloquear, sem perder a ação
   if (!pendingUrlAction) return;
   const p = pendingUrlAction;
   pendingUrlAction = null;
@@ -6850,6 +7026,7 @@ async function fireReminderNotification(n) {
   try { new Notification(title, { body: body, icon: 'icon-192.png' }); } catch (e) {}
 }
 function checkRemindersNow() {
+  if (!state.pinUnlocked) return; // bloqueado: lembrete não mostra título de nota
   if (!state.user) return;
   const now = Date.now();
   const map = notifiedMap();
@@ -8613,8 +8790,9 @@ appendSettingsExtras = function (wrap) {
       : 'Neste aparelho a digital destrava o PIN, mas o navegador não oferece a proteção reforçada (PRF): por isso o Caderno Verde NÃO guarda senha de nota lembrada aqui — você digita a senha da nota quando precisar. ') +
     'As <strong>notas com senha</strong> são diferentes: elas são criptografadas de verdade e só abrem ' +
     'com a senha, em qualquer aparelho — e sem recuperação se você esquecer. ' +
-    'Esquecer o PIN: no modo nuvem, só removemos depois de confirmar seu login Google; ' +
-    'no modo local (sem login), não há como confirmar quem você é, por isso pedimos digitar REMOVER.</p>';
+    'Esquecer o PIN: em “Esqueci o PIN”, você confirma que é você entrando na sua conta Google ' +
+    '(ele pede a senha da conta, não é um clique só) e cria um PIN novo. Sem internet ou sem a conta, ' +
+    'não há como confirmar — por isso guarde o PIN num lugar seguro.</p>';
   wrap.appendChild(bioNote);
 };
 

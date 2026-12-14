@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="description" content="Caderno Verde — caderno de anotações estilo Evernote, em português. Login com Google e sincronização na nuvem.">
+  <meta name="description" content="Caderno Verde — caderno de anotações estilo Evernote, em português. Abre com PIN e biometria; o Google serve só para sincronizar na nuvem.">
   <meta name="theme-color" content="#123528">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12,43 +12,32 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-14-1">
+  <link rel="stylesheet" href="styles.css?v=2026-12-14-2">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 </head>
 <body data-mobile-panel="list">
-  <!-- Tela de login -->
-  <div id="login-screen" class="login-screen hidden">
+  <!-- Tela de bloqueio: é a primeira coisa ao abrir, sempre.
+       Sem botão de entrar com o Google aqui: o Google serve só para
+       sincronizar, depois de desbloquear com PIN ou biometria. -->
+  <div id="pin-screen" class="login-screen lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
     <div class="login-card">
-      <div class="login-logo">📗</div>
-      <h1>Caderno Verde</h1>
-      <p class="login-sub">Suas notas, cadernos e lembretes — em qualquer navegador, sincronizados na nuvem.</p>
-      <button id="btn-google" class="btn-google" type="button">
-        <span class="google-g">G</span> Entrar com o Google
-      </button>
-      <p id="login-error" class="login-error hidden" role="alert"></p>
-      <div id="firebase-warning" class="firebase-warning hidden" role="alert">
-        <strong id="firebase-warning-title">A nuvem não está disponível agora.</strong>
-        <span id="firebase-warning-text">Você pode usar o Caderno Verde neste aparelho: as notas ficam salvas só aqui e não sincronizam. Quando a nuvem voltar, entre com o Google para sincronizar.</span>
-      </div>
-      <button id="btn-local" class="btn-link" type="button">Continuar sem login (modo local)</button>
-      <p class="login-note">Somente o e-mail do dono pode abrir este caderno.</p>
-    </div>
-  </div>
-
-  <!-- Tela de PIN (quando o PIN está ativo neste aparelho) -->
-  <div id="pin-screen" class="login-screen hidden">
-    <div class="login-card">
-      <div class="login-logo">🔒</div>
-      <h1>Caderno Verde</h1>
-      <p class="login-sub">Digite o PIN para abrir o caderno neste aparelho.</p>
+      <div class="login-logo" aria-hidden="true">🔒</div>
+      <h1 id="lock-title">Caderno Verde</h1>
+      <p id="lock-sub" class="login-sub">Digite o PIN para abrir o caderno neste aparelho.</p>
       <input id="pin-input" class="pin-input" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN">
+      <input id="pin-new" class="pin-input hidden" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" placeholder="Novo PIN (4 a 12 dígitos)" aria-label="Novo PIN">
+      <input id="pin-new-confirm" class="pin-input hidden" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" placeholder="Repita o PIN" aria-label="Repita o PIN">
       <p id="pin-error" class="login-error hidden" role="alert"></p>
       <button id="btn-pin-unlock" class="btn-primary btn-block" type="button">Desbloquear</button>
+      <button id="btn-pin-create" class="btn-primary btn-block hidden" type="button">Criar PIN e continuar</button>
       <button id="btn-pin-biometric" class="btn-ghost btn-block hidden" type="button">👆 Desbloquear com digital / rosto</button>
-      <button id="btn-pin-forgot" class="btn-link" type="button">Esqueci o PIN (remover o PIN deste aparelho)</button>
+      <button id="btn-biometric-setup" class="btn-primary btn-block hidden" type="button">👆 Ativar digital / rosto neste aparelho</button>
+      <button id="btn-biometric-skip" class="btn-ghost btn-block hidden" type="button">Agora não, só o PIN</button>
+      <button id="btn-pin-forgot" class="btn-link" type="button">Esqueci o PIN</button>
+      <p class="login-note">O Google serve só para sincronizar na nuvem, depois de desbloquear. Ninguém entra só clicando nele.</p>
     </div>
   </div>
 
@@ -155,10 +144,12 @@
           <div class="sync-status" id="sync-status" role="status">Carregando…</div>
           <div class="net-status" id="net-status" role="status">● Online</div>
         </div>
+        <button id="btn-google-sync" class="btn-ghost" type="button">☁️ Conectar Google para sincronizar</button>
+        <button id="btn-lock-now" class="btn-ghost" type="button">🔒 Bloquear agora</button>
         <div class="user-chip" id="user-chip">
           <img id="user-photo" class="user-photo hidden" alt="" referrerpolicy="no-referrer">
           <span id="user-name" class="user-name"></span>
-          <button id="btn-logout" class="btn-logout" type="button" title="Sair da conta">Sair</button>
+          <button id="btn-logout" class="btn-logout" type="button" title="Desconectar a sincronização com o Google">Desconectar</button>
         </div>
       </div>
     </aside>
@@ -512,6 +503,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-14-1"></script>
+  <script src="app.js?v=2026-12-14-2"></script>
 </body>
 </html>
