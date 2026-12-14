@@ -1708,3 +1708,36 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
    * dentro da coluna flexível, sem vazio na nota. */
   body.kb-open #editor-body { padding-bottom: 84px; }
 }
+
+/* Rótulo do seletor de caderno no topo do editor (2026-12-14) */
+@media screen {
+  .note-notebook-label { font-size: 14px; font-weight: 600; color: var(--dim); white-space: nowrap; }
+}
+@media screen and (max-width: 520px) {
+  .note-notebook-label { font-size: 0; }
+  .note-notebook-label::before { content: "📗"; font-size: 16px; }
+}
+
+/* ---- Ações da nota sem corte + etiquetas sugeridas fora do caminho
+ * (2026-12-14) ----
+ * Capturas reais: na largura da barra lateral dele, a grade de duas
+ * colunas espremia os botões e cortava o texto ("Favorit", "Fixa",
+ * "Senh", "Busc", "Índic", "Foc", "Lixei"), com ícones pequenos.
+ * Agora é um botão por linha, em largura total, ícone e nome
+ * inteiros, igual Concluir e Exportar já estavam. E a faixa
+ * "Etiquetas sugeridas" saiu de entre o título e o texto: foi para
+ * dentro de "Mais detalhes da nota", recolhido, e a nota começa
+ * mais para cima. Tocar numa sugestão continua aplicando a etiqueta. */
+@media screen {
+  .note-actions { grid-template-columns: 1fr; gap: 6px; }
+  .note-actions > button,
+  .note-actions .export-trigger {
+    min-height: 42px; padding: 8px 14px;
+    font-size: 14.5px;
+    overflow: visible; text-overflow: clip;
+  }
+  .note-actions #btn-read-mode { font-size: 15px; }
+  /* Etiquetas sugeridas dentro de "Mais detalhes da nota" */
+  .note-details .tag-suggestions { margin: 10px 0 2px; }
+  .note-details .tag-suggestions:empty { display: none; }
+}

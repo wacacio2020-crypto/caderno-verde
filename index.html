@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-14-6">
+  <link rel="stylesheet" href="styles.css?v=2026-12-14-8">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -272,7 +272,8 @@
         <div class="editor-top">
           <div class="editor-top-left">
             <button id="btn-back" class="icon-btn" type="button" title="Voltar para a lista" aria-label="Voltar para a lista">←</button>
-            <select id="note-notebook" aria-label="Caderno da nota"></select>
+            <label class="note-notebook-label" for="note-notebook">📗 Caderno:</label>
+            <select id="note-notebook" aria-label="Caderno da nota" title="Caderno onde esta nota está guardada. Toque para trocar de caderno."></select>
             <span id="save-status" class="save-status" role="status">Salvo</span>
           </div>
           <div class="editor-top-tools">
@@ -448,8 +449,8 @@
               </label>
               <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
             </div>
+            <div id="tag-suggestions" class="tag-suggestions"></div>
           </details>
-          <div id="tag-suggestions" class="tag-suggestions"></div>
           <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
           <div class="editor-footer">
             <span id="word-count" class="muted"></span>
@@ -515,6 +516,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-14-6"></script>
+  <script src="app.js?v=2026-12-14-8"></script>
 </body>
 </html>

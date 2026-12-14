@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-6';
+const APP_VERSION = '2026-12-14-8';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -4197,6 +4197,14 @@ function suggestTags(n) {
 function renderTagSuggestions(n) {
   const wrap = $('#tag-suggestions'); if (!wrap) return;
   const suggestions = n.isLocked ? [] : suggestTags(n);
+  // As sugestões moram dentro de "Mais detalhes da nota" (recolhido),
+  // para a nota começar mais para cima; o título avisa quando há alguma.
+  const summary = document.querySelector('#note-details > summary');
+  if (summary) {
+    summary.textContent = suggestions.length
+      ? 'Mais detalhes da nota · ' + suggestions.length + (suggestions.length === 1 ? ' etiqueta sugerida' : ' etiquetas sugeridas')
+      : 'Mais detalhes da nota';
+  }
   if (!suggestions.length) { wrap.innerHTML = ''; return; }
   wrap.innerHTML = '<span class="muted">Etiquetas sugeridas:</span> ';
   suggestions.forEach((t) => {
