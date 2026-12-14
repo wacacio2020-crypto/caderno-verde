@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-8';
+const APP_VERSION = '2026-12-14-9';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -12081,7 +12081,11 @@ noteListItem = function (n, opts) {
     badge.className = 'local-only-badge';
     badge.textContent = '📱 só neste aparelho';
     badge.title = 'Grande demais para a nuvem: não sincroniza. Divida em partes para sincronizar.';
-    li.appendChild(badge);
+    // Dentro do texto do cartão, nunca como irmão flex do <li>:
+    // como irmão, o selo empurrava a coluna da estrela/alfinete
+    // para o meio do cartão.
+    const main = li.querySelector('.note-item-main');
+    (main || li).appendChild(badge);
   }
   return li;
 };
