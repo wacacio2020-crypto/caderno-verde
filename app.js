@@ -10,7 +10,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-13-1';
+const APP_VERSION = '2026-12-14-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -3630,7 +3630,7 @@ function gotoFindHit(index) {
   const sel = window.getSelection();
   sel.removeAllRanges(); sel.addRange(range);
   const rect = range.getBoundingClientRect();
-  const pane = $('#note-editor');
+  const pane = $('#editor-pane');
   if (pane && rect.height) pane.scrollTop += rect.top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
   updateFindCount();
 }
@@ -4025,7 +4025,7 @@ function editorInputExtras() {
   // Máquina de escrever: mantém a linha do cursor no meio da tela.
   if (prefs.typewriter && sel && sel.rangeCount) {
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    const pane = $('#note-editor');
+    const pane = $('#editor-pane');
     if (pane && rect.height) {
       const target = pane.getBoundingClientRect().top + pane.clientHeight / 2;
       pane.scrollTop += rect.top - target;
@@ -5135,7 +5135,7 @@ function initExtras() {
       }
     });
   }
-  const pane = $('#note-editor');
+  const pane = $('#editor-pane');
   if (pane) pane.addEventListener('scroll', () => {
     const top = $('#btn-top');
     if (top) top.classList.toggle('hidden', pane.scrollTop < 400);
