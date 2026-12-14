@@ -1,6 +1,8 @@
 /* Caderno Verde — versão independente (estática, sem build)
- * Abre sempre na tela de bloqueio (PIN/biometria). O Google serve só
- * para sincronizar (Firestore), depois de desbloquear;
+ * Abre sempre na tela de bloqueio (PIN/biometria). O mesmo PIN vale
+ * em todos os aparelhos (sincroniza só o verificador seguro); a
+ * digital/rosto é de cada aparelho. O Google serve só para
+ * sincronizar (Firestore), depois de desbloquear;
  * localStorage como fallback quando não está.
  * Layout estilo Evernote (3 colunas), PWA, offline, Kanban, versões,
  * notas com senha, importação/exportação, paleta de comandos e blocos ricos.
@@ -11,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-2';
+const APP_VERSION = '2026-12-14-3';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -242,7 +244,7 @@ async function decryptHtml(encHtml, password) {
   return new TextDecoder().decode(plain);
 }
 
-/* ---------------- PIN do app (só neste aparelho) ----------------
+/* ---------------- PIN do app (o mesmo em todos os aparelhos) ----------------
  * Guardado com PBKDF2 (120 mil voltas) + salt aleatório: mesmo que alguém
  * pegue o valor guardado, testar PINs um a um fica bem mais lento.
  * Formato novo: JSON {v:2, salt, hash, iterations}. O formato antigo
@@ -284,6 +286,436 @@ async function verifyPin(pin, stored) {
 }
 function pinHash() {
   try { return localStorage.getItem(PIN_KEY) || ''; } catch (e) { return ''; }
+}
+
+/* ---------------- PIN sincronizado + aparelhos com biometria ----------------
+ * O mesmo PIN vale em todos os aparelhos: na nuvem vai só o verificador
+ * seguro (sal + PBKDF2, o mesmo formato guardado aqui), nunca o PIN em
+ * si, no documento meta/security do próprio usuário. Trocar num aparelho
+ * atualiza os outros ao sincronizar; offline vale o último conhecido.
+ * A digital/rosto é de cada aparelho e NÃO viaja: o que sincroniza é a
+ * lista de aparelhos (nome, biometria ativa ou não, datas), para dar
+ * para desligar a digital de um aparelho perdido a partir de outro. */
+const PIN_META_KEY = 'caderno-verde-pin-meta-v1';
+const PIN_PREV_KEY = 'caderno-verde-pin-prev-v1';
+const DEVICE_KEY = 'caderno-verde-device-v1';
+const SECURITY_CACHE_KEY = 'caderno-verde-security-cache-v1';
+let securityCloudChecked = false;   // já ouvimos a nuvem nesta abertura?
+let securityUnsub = null;
+let securityUnsubUid = null;
+let pinPublishInFlight = 0;         // carimbo da publicação em andamento
+let offerBiometricAfterUnlock = false; // aparelho novo: oferecer a digital
+let lockBiometricNewDevice = false;    // texto do passo da biometria
+function pinMeta() {
+  try {
+    const m = JSON.parse(localStorage.getItem(PIN_META_KEY) || 'null');
+    if (m && typeof m === 'object') return m;
+  } catch (e) {}
+  return { updatedAtMs: 0, updatedBy: '', everSynced: false, pending: false, baseUpdatedAtMs: 0, changedElsewhereAtMs: 0 };
+}
+function savePinMeta(m) {
+  try { localStorage.setItem(PIN_META_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function securityCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(SECURITY_CACHE_KEY) || 'null');
+    if (c && typeof c === 'object') return c;
+  } catch (e) {}
+  return { pinUpdatedAtMs: 0, pinUpdatedBy: '', devices: {} };
+}
+function saveSecurityCache(c) {
+  try { localStorage.setItem(SECURITY_CACHE_KEY, JSON.stringify(c)); } catch (e) {}
+}
+function deviceNameGuess() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  if (/Android/i.test(ua)) return 'Celular Android';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Windows/i.test(ua)) return 'Computador Windows';
+  if (/Macintosh|Mac OS/i.test(ua)) return 'Computador Mac';
+  if (/Linux/i.test(ua)) return 'Computador Linux';
+  return 'Este aparelho';
+}
+function thisDevice() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DEVICE_KEY) || 'null');
+    if (d && d.id) return d;
+  } catch (e) {}
+  const d = { id: uid(), name: deviceNameGuess() };
+  try { localStorage.setItem(DEVICE_KEY, JSON.stringify(d)); } catch (e) {}
+  return d;
+}
+function saveThisDevice(d) {
+  try { localStorage.setItem(DEVICE_KEY, JSON.stringify(d)); } catch (e) {}
+}
+/* Digital ativa NESTE aparelho (cadastrada e não desligada). */
+function biometricActiveHere() {
+  const data = (typeof webAuthnData === 'function') ? webAuthnData() : null;
+  return !!(data && data.credentialId && !data.disabled);
+}
+function securityDocRef() {
+  if (state.mode !== 'cloud' || !db || !state.user || !state.user.uid) return null;
+  return db.collection('users').doc(state.user.uid).collection('meta').doc('security');
+}
+function ownDeviceEntry(biometric, atMs) {
+  const dev = thisDevice();
+  const entry = {
+    name: dev.name || deviceNameGuess(),
+    biometric: !!biometric,
+    updatedAt: new Date(atMs || Date.now()).toISOString(),
+    updatedAtMs: atMs || Date.now(),
+    lastSeenAt: nowIso()
+  };
+  if (biometric) entry.biometricAt = entry.updatedAt;
+  return entry;
+}
+/* Decisão pura da sincronização do PIN (testável sem nuvem):
+ * - sem PIN na nuvem e com PIN aqui: publicar o daqui;
+ * - sem PIN aqui e com PIN na nuvem: adotar o da conta (aparelho novo);
+ * - iguais: marcar sincronizado;
+ * - diferentes e este aparelho nunca sincronizou: vale o da conta
+ *   (não criar PIN diferente num aparelho novo já conectado);
+ * - diferentes e já sincronizou: vale o mais recente (conflito de
+ *   troca simultânea/offline resolve pelo carimbo mais novo). */
+function decidePinSync(local, cloud) {
+  const hasLocal = !!(local && local.record);
+  const hasCloud = !!(cloud && cloud.record);
+  if (!hasLocal && !hasCloud) return { action: 'none' };
+  if (hasLocal && !hasCloud) return { action: 'publish-local' };
+  if (!hasLocal && hasCloud) return { action: 'adopt-cloud', reason: 'new-device' };
+  if (local.record === cloud.record) return { action: 'mark-synced' };
+  if (!local.everSynced) return { action: 'adopt-cloud', reason: 'never-synced' };
+  const lt = local.updatedAtMs || 0;
+  const ct = cloud.updatedAtMs || 0;
+  if (ct > lt) return { action: 'adopt-cloud', reason: local.pending ? 'conflict-cloud-newer' : 'cloud-newer' };
+  if (lt > ct) return { action: 'push-local', reason: ct > (local.baseUpdatedAtMs || 0) ? 'conflict-local-newer' : 'local-newer' };
+  // Mesmo carimbo, registros diferentes: desempate estável pelo aparelho.
+  return String(cloud.updatedBy || '') > String(local.updatedBy || '')
+    ? { action: 'adopt-cloud', reason: 'tie-cloud' }
+    : { action: 'push-local', reason: 'tie-local' };
+}
+function publishPinToCloud() {
+  const ref = securityDocRef();
+  const record = pinHash();
+  if (!ref || !record) return Promise.resolve(false);
+  const meta = pinMeta();
+  const ts = meta.updatedAtMs || Date.now();
+  if (pinPublishInFlight === ts) return Promise.resolve(false);
+  pinPublishInFlight = ts;
+  const dev = thisDevice();
+  const payload = {
+    pinRecord: record,
+    pinUpdatedAt: new Date(ts).toISOString(),
+    pinUpdatedAtMs: ts,
+    pinUpdatedBy: meta.updatedBy || dev.id,
+    updatedAt: nowIso(),
+    devices: {}
+  };
+  payload.devices[dev.id] = ownDeviceEntry(biometricActiveHere(), ts);
+  return ref.set(payload, { merge: true }).then(() => {
+    if (pinPublishInFlight === ts) pinPublishInFlight = 0;
+    const m = pinMeta();
+    if ((m.updatedAtMs || 0) === ts) {
+      m.everSynced = true; m.pending = false; m.baseUpdatedAtMs = ts;
+      savePinMeta(m);
+    }
+    return true;
+  }).catch((e) => {
+    if (pinPublishInFlight === ts) pinPublishInFlight = 0;
+    console.warn('PIN ainda não sincronizou:', e && e.code ? e.code : e);
+    return false;
+  });
+}
+/* Trocar/criar o PIN: vale já neste aparelho e vai para os outros ao
+ * sincronizar (agora, se estiver conectado; depois, quando conectar). */
+async function setPinEverywhere(pin) {
+  const prev = pinHash();
+  const record = await makePinRecord(pin);
+  if (!safeSetItem(PIN_KEY, record, 'o PIN')) return false;
+  if (prev && prev !== record) {
+    try { localStorage.setItem(PIN_PREV_KEY, prev); } catch (e) {}
+  }
+  const meta = pinMeta();
+  meta.updatedAtMs = Date.now();
+  meta.updatedBy = thisDevice().id;
+  meta.pending = true;
+  meta.changedElsewhereAtMs = 0;
+  savePinMeta(meta);
+  publishPinToCloud();
+  return true;
+}
+function publishDeviceState(biometric) {
+  const dev = thisDevice();
+  const cache = securityCache();
+  cache.devices = cache.devices || {};
+  cache.devices[dev.id] = ownDeviceEntry(biometric, Date.now());
+  saveSecurityCache(cache);
+  const ref = securityDocRef();
+  if (!ref) return Promise.resolve(false);
+  const payload = { updatedAt: nowIso(), devices: {} };
+  payload.devices[dev.id] = cache.devices[dev.id];
+  return ref.set(payload, { merge: true }).then(() => true).catch((e) => {
+    console.warn('Aparelho ainda não sincronizou:', e && e.code ? e.code : e);
+    return false;
+  });
+}
+/* Desligar a digital deste aparelho (aqui ou a pedido de outro aparelho).
+ * O cadastro fica guardado mas recusado; reativar pede a digital de novo. */
+function disableBiometricHere(fromOtherDevice) {
+  const data = (typeof webAuthnData === 'function') ? webAuthnData() : null;
+  if (!data || !data.credentialId || data.disabled) return false;
+  data.disabled = true;
+  data.bioStateAt = Date.now();
+  if (typeof saveWebAuthnData === 'function') saveWebAuthnData(data);
+  try { prfSecretMemory = null; } catch (e) {}
+  if (typeof refreshBiometricButtons === 'function') refreshBiometricButtons();
+  if (fromOtherDevice) {
+    if (state.pinUnlocked) toast('👆 A digital/rosto deste aparelho foi desligada em outro aparelho. Para abrir, use o PIN.');
+    else setLockError('A digital/rosto deste aparelho foi desligada em outro aparelho. Entre com o PIN.');
+  }
+  return true;
+}
+function removeBiometricHere() {
+  const data = (typeof webAuthnData === 'function') ? webAuthnData() : null;
+  if (data) {
+    delete data.credentialId;
+    data.disabled = false;
+    data.prf = false;
+    delete data.prfSalt;
+    data.notePasswords = {};
+    data.bioStateAt = Date.now();
+    if (typeof saveWebAuthnData === 'function') saveWebAuthnData(data);
+  }
+  try { prfSecretMemory = null; } catch (e) {}
+  if (typeof refreshBiometricButtons === 'function') refreshBiometricButtons();
+  publishDeviceState(false);
+}
+/* Desligar a digital de OUTRO aparelho a partir daqui: ele para de
+ * aceitar aquela digital na próxima sincronização dele. */
+async function disableDeviceBiometric(deviceId) {
+  const cache = securityCache();
+  const entry = (cache.devices || {})[deviceId];
+  if (!entry) return false;
+  if (deviceId === thisDevice().id) {
+    disableBiometricHere(false);
+    await publishDeviceState(false);
+    return true;
+  }
+  entry.biometric = false;
+  entry.updatedAt = nowIso();
+  entry.updatedAtMs = Date.now();
+  entry.disabledAt = entry.updatedAt;
+  entry.disabledBy = thisDevice().id;
+  cache.devices[deviceId] = entry;
+  saveSecurityCache(cache);
+  const ref = securityDocRef();
+  if (!ref) return false;
+  const payload = { updatedAt: nowIso(), devices: {} };
+  payload.devices[deviceId] = entry;
+  try {
+    await ref.set(payload, { merge: true });
+    return true;
+  } catch (e) {
+    console.warn('Não foi possível desligar a digital do outro aparelho:', e && e.code ? e.code : e);
+    return false;
+  }
+}
+function adoptCloudPin(cloud, reason) {
+  const prev = pinHash();
+  const hadLocal = !!prev;
+  const wasUnlocked = !!state.pinUnlocked;
+  const metaBefore = pinMeta();
+  if (prev && prev !== cloud.record) {
+    try { localStorage.setItem(PIN_PREV_KEY, prev); } catch (e) {}
+  }
+  safeSetItem(PIN_KEY, cloud.record, 'o PIN');
+  const meta = pinMeta();
+  meta.updatedAtMs = cloud.updatedAtMs || Date.now();
+  meta.updatedBy = cloud.updatedBy || '';
+  meta.everSynced = true;
+  meta.pending = false;
+  meta.baseUpdatedAtMs = meta.updatedAtMs;
+  meta.changedElsewhereAtMs = hadLocal ? meta.updatedAtMs : 0;
+  savePinMeta(meta);
+  savePinAttempts({ count: 0, until: 0 });
+  if (!hadLocal) offerBiometricAfterUnlock = true;
+  const when = fmtDateTime(new Date(meta.updatedAtMs).toISOString());
+  if (!hadLocal) {
+    // Aparelho novo já conectado: pede o PIN existente da conta.
+    if (!wasUnlocked) {
+      showLockScreen();
+      setLockError('Este aparelho é novo por aqui: digite o PIN da sua conta, o mesmo dos outros aparelhos.');
+    }
+  } else if (reason === 'never-synced' && wasUnlocked) {
+    // Criou um PIN diferente antes de conectar e já havia um na conta:
+    // vale o da conta; pede ele agora para confirmar que é o dono.
+    lockAppNow('Já havia um PIN na sua conta: ele passou a valer neste aparelho. Digite esse PIN para entrar.');
+  } else if (wasUnlocked) {
+    toast('🔐 O PIN foi trocado em outro aparelho (' + when + ') e já vale aqui também. Na próxima abertura, use o PIN novo.');
+  } else {
+    showLockScreen();
+    setLockError('O PIN foi trocado em outro aparelho (' + when + '). Digite o PIN novo para entrar.');
+  }
+  return metaBefore;
+}
+function applyCloudSecurity(data) {
+  securityCloudChecked = true;
+  const cloud = data && data.pinRecord
+    ? { record: data.pinRecord, updatedAtMs: data.pinUpdatedAtMs || Date.parse(data.pinUpdatedAt || '') || 0, updatedBy: data.pinUpdatedBy || '' }
+    : null;
+  const cache = securityCache();
+  if (data && data.devices && typeof data.devices === 'object') cache.devices = data.devices;
+  if (cloud) { cache.pinUpdatedAtMs = cloud.updatedAtMs; cache.pinUpdatedBy = cloud.updatedBy; }
+  saveSecurityCache(cache);
+
+  // Aparelhos: se desligaram a digital DESTE aparelho em outro lugar,
+  // ela para de valer aqui; se o estado daqui é mais novo, publica.
+  const dev = thisDevice();
+  const ownRemote = (cache.devices || {})[dev.id];
+  const bioData = (typeof webAuthnData === 'function') ? webAuthnData() : null;
+  const localBioAt = (bioData && bioData.bioStateAt) || 0;
+  if (ownRemote && ownRemote.biometric === false && biometricActiveHere() &&
+      (ownRemote.updatedAtMs || 0) >= localBioAt) {
+    disableBiometricHere(true);
+  } else if (!ownRemote || ownRemote.name !== dev.name ||
+      !!ownRemote.biometric !== biometricActiveHere()) {
+    if (!ownRemote || localBioAt >= (ownRemote.updatedAtMs || 0) || ownRemote.name !== dev.name) {
+      publishDeviceState(biometricActiveHere());
+    }
+  }
+
+  // PIN: recuperar identidade em andamento não é atropelado pela nuvem.
+  if (typeof lockSetupRecovery !== 'undefined' && lockSetupRecovery) {
+    refreshSecuritySettings();
+    return;
+  }
+  const meta = pinMeta();
+  const decision = decidePinSync(
+    { record: pinHash(), updatedAtMs: meta.updatedAtMs, updatedBy: meta.updatedBy, everSynced: meta.everSynced, pending: meta.pending, baseUpdatedAtMs: meta.baseUpdatedAtMs },
+    cloud);
+  if (decision.action === 'adopt-cloud') {
+    adoptCloudPin(cloud, decision.reason);
+  } else if (decision.action === 'publish-local' || decision.action === 'push-local') {
+    if (decision.reason === 'conflict-local-newer' && state.pinUnlocked) {
+      toast('🔐 O PIN tinha sido trocado em dois aparelhos: valeu a troca mais recente, a deste aparelho.');
+    }
+    if (!meta.updatedAtMs) { meta.updatedAtMs = Date.now(); meta.updatedBy = dev.id; savePinMeta(meta); }
+    publishPinToCloud();
+  } else if (decision.action === 'mark-synced') {
+    meta.everSynced = true;
+    meta.baseUpdatedAtMs = cloud.updatedAtMs || meta.baseUpdatedAtMs;
+    if (!meta.updatedAtMs) meta.updatedAtMs = cloud.updatedAtMs || 0;
+    if ((meta.updatedAtMs || 0) <= (cloud.updatedAtMs || 0)) meta.pending = false;
+    savePinMeta(meta);
+  }
+  if (!state.pinUnlocked && typeof updateLockScreen === 'function') updateLockScreen();
+  refreshSecuritySettings();
+}
+function subscribeSecurityCloud() {
+  const ref = securityDocRef();
+  if (!ref) return;
+  if (securityUnsub && securityUnsubUid === state.user.uid) return;
+  if (securityUnsub) { try { securityUnsub(); } catch (e) {} securityUnsub = null; }
+  securityUnsubUid = state.user.uid;
+  try {
+    securityUnsub = ref.onSnapshot((doc) => {
+      applyCloudSecurity(doc.exists ? (doc.data() || {}) : null);
+    }, (e) => {
+      // Sem ouvir a nuvem, não trava o dono: vale o PIN conhecido aqui.
+      securityCloudChecked = true;
+      console.warn('Segurança na nuvem indisponível:', e && e.code ? e.code : e);
+      if (!state.pinUnlocked && typeof updateLockScreen === 'function') updateLockScreen();
+    });
+    state.unsubscribers.push(() => {
+      if (securityUnsub) { try { securityUnsub(); } catch (e) {} securityUnsub = null; securityUnsubUid = null; }
+    });
+  } catch (e) { securityCloudChecked = true; }
+}
+function pinSyncStatusText() {
+  if (!pinHash()) return 'Sem PIN neste aparelho ainda.';
+  const meta = pinMeta();
+  const when = meta.updatedAtMs ? ' Última troca: ' + fmtDateTime(new Date(meta.updatedAtMs).toISOString()) + '.' : '';
+  if (meta.pending && state.mode === 'cloud') return '☁️ PIN sincronizando com os outros aparelhos…' + when;
+  if (meta.pending && meta.everSynced) return '☁️ PIN trocado neste aparelho, aguardando conectar para ir aos outros.' + when;
+  if (meta.everSynced) return '☁️ PIN sincronizado: o mesmo PIN vale em todos os aparelhos.' + when;
+  return '💾 PIN só neste aparelho por enquanto. Conecte o Google para sincronizar e ele passa a valer em todos.' + when;
+}
+function securityDevicesList() {
+  const cache = securityCache();
+  const devices = { ...(cache.devices || {}) };
+  const dev = thisDevice();
+  if (!devices[dev.id]) devices[dev.id] = ownDeviceEntry(biometricActiveHere(), Date.now());
+  return Object.keys(devices).map((id) => ({ id: id, ...devices[id] }))
+    .sort((a, b) => (b.biometric === a.biometric)
+      ? String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')
+      : (a.biometric ? -1 : 1));
+}
+function renderSecurityDevices(container) {
+  if (!container) return;
+  const dev = thisDevice();
+  const list = securityDevicesList();
+  container.innerHTML = '';
+  const intro = document.createElement('p');
+  intro.className = 'muted';
+  intro.textContent = 'A digital/rosto é de cada aparelho e não vai de um para o outro: cada um ativa a sua. ' +
+    'Aqui você vê quais aparelhos têm a digital ativa e pode desligar a de um aparelho perdido — ' +
+    'ele para de aceitar aquela digital na próxima sincronização.';
+  container.appendChild(intro);
+  if (!list.some((d) => d.biometric)) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'Nenhum aparelho com digital/rosto ativo ainda.';
+    container.appendChild(p);
+  }
+  list.forEach((d) => {
+    const row = document.createElement('div');
+    row.className = 'modal-row';
+    const label = document.createElement('span');
+    const when = d.biometric && (d.biometricAt || d.updatedAt)
+      ? ' desde ' + fmtDateTime(d.biometricAt || d.updatedAt)
+      : (!d.biometric && d.disabledAt ? ' (desligada em ' + fmtDateTime(d.disabledAt) + ')' : '');
+    label.textContent = (d.biometric ? '👆 ' : '📱 ') + (d.name || 'Aparelho') +
+      (d.id === dev.id ? ' (este aparelho)' : '') + ' — digital ' +
+      (d.biometric ? 'ativa' + when : 'desligada' + when);
+    row.appendChild(label);
+    if (d.biometric) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'btn-ghost';
+      btn.textContent = 'Desligar digital';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const ok = await disableDeviceBiometric(d.id);
+        toast(ok
+          ? 'Digital desligada em ' + (d.name || 'aparelho') + '. Ele para de aceitá-la na próxima sincronização.'
+          : 'Não foi possível desligar agora. Verifique a conexão e tente de novo.');
+        renderSecurityDevices(container);
+        const status = document.querySelector('#security-pin-status');
+        if (status) status.textContent = pinSyncStatusText();
+      });
+      row.appendChild(btn);
+    }
+    container.appendChild(row);
+  });
+}
+function refreshSecuritySettings() {
+  const status = document.querySelector('#security-pin-status');
+  if (status) status.textContent = pinSyncStatusText();
+  const list = document.querySelector('#security-devices-list');
+  if (list) renderSecurityDevices(list);
+}
+async function testBiometricHere() {
+  if (!(await biometricAvailable())) {
+    toast('Este aparelho/navegador não tem desbloqueio por digital ou rosto.');
+    return false;
+  }
+  if (!biometricActiveHere()) {
+    toast('A digital/rosto não está ativa neste aparelho. Ative primeiro, aqui nas configurações.');
+    return false;
+  }
+  const ok = await verifyBiometric();
+  toast(ok ? '👆 Digital/rosto reconhecido: está funcionando neste aparelho.'
+           : 'Digital/rosto não reconhecido ou cancelado. O PIN continua valendo.');
+  return ok;
 }
 
 /* ---------------- armazenamento local ---------------- */
@@ -421,6 +853,10 @@ function subscribeCloud() {
       updateAppBadge();
     }, (e) => console.error('Erro ao ouvir notas:', e))
   ];
+  // PIN sincronizado e aparelhos com biometria: ouve mesmo bloqueado,
+  // para aparelho novo pedir o PIN da conta e troca feita em outro
+  // aparelho valer aqui assim que sincronizar.
+  subscribeSecurityCloud();
 }
 function editorHasFocus() {
   const a = document.activeElement;
@@ -566,6 +1002,7 @@ let lockBiometricStep = false;  // PIN criado: oferecer a biometria
 let pinLockoutTimer = null;
 function lockScreenMode() {
   if (lockBiometricStep) return 'biometric';
+  if (!pinHash() && !lockSetupRecovery && state.mode === 'cloud' && !securityCloudChecked) return 'waiting';
   if (!pinHash() || lockSetupRecovery) return 'setup';
   return 'unlock';
 }
@@ -592,14 +1029,21 @@ function updateLockScreen() {
   const mode = lockScreenMode();
   const show = (id, on) => { const el = $(id); if (el) el.classList.toggle('hidden', !on); };
   $('#lock-title').textContent = 'Caderno Verde';
+  const pinChangedElsewhere = pinMeta().changedElsewhereAtMs;
   $('#lock-sub').textContent =
-    mode === 'setup'
+    mode === 'waiting'
+      ? 'Conferindo o PIN da sua conta…'
+      : mode === 'setup'
       ? (lockSetupRecovery
-        ? 'Identidade confirmada. Crie um PIN novo para este aparelho.'
-        : 'Primeira vez neste aparelho: crie um PIN. É ele que abre o caderno daqui em diante.')
+        ? 'Identidade confirmada. Crie um PIN novo: ele passa a valer em todos os aparelhos.'
+        : 'Primeira vez neste aparelho: crie um PIN. Use o mesmo dos outros aparelhos — ao conectar a nuvem, ele fica igual em todos.')
       : mode === 'biometric'
-        ? 'PIN criado. Quer abrir também com a digital ou o rosto deste aparelho?'
-        : 'Digite o PIN ou use a digital/rosto para abrir o caderno.';
+        ? (lockBiometricNewDevice
+          ? 'PIN certo. Quer abrir também com a digital ou o rosto deste aparelho? A digital é só deste aparelho e não vai para os outros.'
+          : 'PIN criado. Quer abrir também com a digital ou o rosto deste aparelho? A digital é só deste aparelho e não vai para os outros.')
+        : pinChangedElsewhere
+          ? 'O PIN foi trocado em outro aparelho. Digite o PIN novo ou use a digital/rosto deste aparelho.'
+          : 'Digite o PIN (o mesmo em todos os aparelhos) ou use a digital/rosto deste aparelho.';
   show('#pin-input', mode === 'unlock');
   show('#pin-new', mode === 'setup');
   show('#pin-new-confirm', mode === 'setup');
@@ -663,6 +1107,13 @@ async function finishUnlock(msg) {
   state.pinUnlocked = true;
   lockSetupRecovery = false;
   lockBiometricStep = false;
+  lockBiometricNewDevice = false;
+  offerBiometricAfterUnlock = false;
+  const metaAfterUnlock = pinMeta();
+  if (metaAfterUnlock.changedElsewhereAtMs) {
+    metaAfterUnlock.changedElsewhereAtMs = 0;
+    savePinMeta(metaAfterUnlock);
+  }
   savePinAttempts({ count: 0, until: 0 });
   clearInterval(pinLockoutTimer);
   setLockError('');
@@ -681,7 +1132,26 @@ async function unlockWithPin() {
   if (pinWaitSeconds() > 0) { updateLockScreen(); return; }
   const input = $('#pin-input');
   if (await verifyPin(input.value || '', pinHash())) {
+    if (offerBiometricAfterUnlock && !biometricActiveHere() &&
+        typeof biometricAvailable === 'function' && await biometricAvailable()) {
+      offerBiometricAfterUnlock = false;
+      lockBiometricNewDevice = true;
+      lockBiometricStep = true;
+      input.value = '';
+      savePinAttempts({ count: 0, until: 0 });
+      showLockScreen();
+      return;
+    }
     await finishUnlock('Caderno desbloqueado.');
+    return;
+  }
+  // PIN antigo (trocado em outro aparelho): aviso claro, sem punição.
+  let prevRecord = '';
+  try { prevRecord = localStorage.getItem(PIN_PREV_KEY) || ''; } catch (e) {}
+  if (prevRecord && await verifyPin(input.value || '', prevRecord)) {
+    input.value = '';
+    setLockError('Esse é o PIN antigo. O PIN foi trocado em outro aparelho e o novo já vale aqui — digite o PIN novo.');
+    input.focus();
     return;
   }
   const a = pinAttempts();
@@ -704,14 +1174,16 @@ async function createPinFromLock() {
   const again = ($('#pin-new-confirm').value || '').trim();
   if (!/^\d{4,12}$/.test(pin)) { setLockError('O PIN precisa ter de 4 a 12 dígitos (só números).'); return; }
   if (pin !== again) { setLockError('Os dois PINs não são iguais. Digite de novo.'); return; }
-  if (!safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN')) {
+  const wasRecovery = lockSetupRecovery;
+  if (!(await setPinEverywhere(pin))) {
     setLockError('Não foi possível guardar o PIN neste aparelho (armazenamento cheio). Libere espaço e tente de novo.');
     return;
   }
   lockSetupRecovery = false;
+  if (wasRecovery) toast('PIN novo criado: ele passa a valer em todos os aparelhos ao sincronizar.');
   savePinAttempts({ count: 0, until: 0 });
   setLockError('');
-  const hasBio = !!(typeof webAuthnData === 'function' && webAuthnData() && webAuthnData().credentialId);
+  const hasBio = biometricActiveHere();
   const bioOk = !hasBio && typeof biometricAvailable === 'function' && await biometricAvailable();
   if (bioOk) {
     lockBiometricStep = true;
@@ -2551,15 +3023,21 @@ function openSettingsModal() {
     '</select></label>' +
     '<p class="muted">Último backup: ' + (s.lastBackupAt ? fmtDateTime(s.lastBackupAt) : 'nunca') + '</p>';
   const pinSection = document.createElement('div');
-  pinSection.innerHTML = '<h3>🔒 Bloqueio deste aparelho (PIN e biometria)</h3><p class="muted">O Caderno Verde abre sempre na tela de bloqueio, pedindo PIN ou digital/rosto. O Google serve só para sincronizar na nuvem, depois de desbloquear — ninguém entra só clicando nele. O PIN é deste aparelho e não viaja para a nuvem.</p>' +
-    '<label>Novo PIN (4 a 12 dígitos)<input id="m-set-pin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>';
+  pinSection.innerHTML = '<h3>🔒 Bloqueio (PIN e biometria)</h3><p class="muted">O Caderno Verde abre sempre na tela de bloqueio, pedindo PIN ou digital/rosto. O Google serve só para sincronizar na nuvem, depois de desbloquear — ninguém entra só clicando nele. O mesmo PIN vale em todos os aparelhos: trocar aqui atualiza os outros ao sincronizar (na nuvem vai só a prova segura do PIN, nunca o PIN em si).</p>' +
+    '<p class="muted" id="security-pin-status">' + esc(pinSyncStatusText()) + '</p>' +
+    '<label>Novo PIN (4 a 12 dígitos)<input id="m-set-pin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>' +
+    '<label>Nome deste aparelho<input id="m-device-name" type="text" maxlength="40" value="' + esc(thisDevice().name || '') + '"></label>' +
+    '<div id="security-devices-list"></div>';
   const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.className = 'btn-primary';
   pinBtn.textContent = pinHash() ? 'Trocar PIN' : 'Ativar PIN';
   pinBtn.addEventListener('click', async () => {
     const pin = pinSection.querySelector('#m-set-pin').value;
     if (!/^\d{4,12}$/.test(pin)) { toast('O PIN precisa ter de 4 a 12 dígitos.'); return; }
-    safeSetItem(PIN_KEY, await makePinRecord(pin), 'o PIN');
-    closeModal(); toast('PIN ativado neste aparelho.');
+    if (!(await setPinEverywhere(pin))) { toast('Não foi possível guardar o PIN (armazenamento cheio).'); return; }
+    closeModal();
+    toast(state.mode === 'cloud'
+      ? 'PIN trocado: já vale aqui e vai para os outros aparelhos ao sincronizar.'
+      : 'PIN trocado neste aparelho. Ao conectar o Google, ele passa a valer em todos.');
   });
   const syncBtn = document.createElement('button'); syncBtn.type = 'button'; syncBtn.className = 'btn-ghost';
   syncBtn.textContent = state.mode === 'cloud'
@@ -2569,7 +3047,22 @@ function openSettingsModal() {
   const lockNowBtn = document.createElement('button'); lockNowBtn.type = 'button'; lockNowBtn.className = 'btn-ghost';
   lockNowBtn.textContent = '🔒 Bloquear agora';
   lockNowBtn.addEventListener('click', () => { closeModal(); lockAppNow('Caderno bloqueado.'); });
-  pinSection.appendChild(pinBtn); pinSection.appendChild(syncBtn); pinSection.appendChild(lockNowBtn);
+  const deviceNameBtn = document.createElement('button'); deviceNameBtn.type = 'button'; deviceNameBtn.className = 'btn-ghost';
+  deviceNameBtn.textContent = 'Salvar nome deste aparelho';
+  deviceNameBtn.addEventListener('click', () => {
+    const dev = thisDevice();
+    dev.name = (pinSection.querySelector('#m-device-name').value || '').trim() || deviceNameGuess();
+    saveThisDevice(dev);
+    publishDeviceState(biometricActiveHere());
+    renderSecurityDevices(pinSection.querySelector('#security-devices-list'));
+    toast('Nome do aparelho salvo: ' + dev.name + '.');
+  });
+  const testBioBtn = document.createElement('button'); testBioBtn.type = 'button'; testBioBtn.className = 'btn-ghost';
+  testBioBtn.textContent = '👆 Testar a digital/rosto deste aparelho';
+  testBioBtn.addEventListener('click', () => { testBiometricHere(); });
+  pinSection.appendChild(pinBtn); pinSection.appendChild(deviceNameBtn); pinSection.appendChild(testBioBtn);
+  pinSection.appendChild(syncBtn); pinSection.appendChild(lockNowBtn);
+  renderSecurityDevices(pinSection.querySelector('#security-devices-list'));
   const backupBtn = document.createElement('button'); backupBtn.type = 'button'; backupBtn.className = 'btn-primary';
   backupBtn.textContent = '💾 Fazer backup agora (ZIP)';
   backupBtn.addEventListener('click', () => { exportBackupZip(); });
@@ -4835,8 +5328,11 @@ async function registerBiometric() {
     });
     const data = webAuthnData() || {};
     data.credentialId = b64encode(new Uint8Array(cred.rawId));
+    data.disabled = false;
+    data.bioStateAt = Date.now();
     if (!data.deviceSecret) data.deviceSecret = b64encode(crypto.getRandomValues(new Uint8Array(32)));
     saveWebAuthnData(data);
+    publishDeviceState(true);
     toast('Digital/rosto ativado neste aparelho.');
     refreshBiometricButtons();
     return true;
@@ -4847,7 +5343,7 @@ async function registerBiometric() {
 }
 async function verifyBiometric() {
   const data = webAuthnData();
-  if (!data || !data.credentialId) return false;
+  if (!data || !data.credentialId || data.disabled) return false;
   try {
     await navigator.credentials.get({
       publicKey: {
@@ -4885,11 +5381,11 @@ async function refreshBiometricButtons() {
   const data = webAuthnData();
   const pinBtn = $('#btn-pin-biometric');
   if (pinBtn) pinBtn.classList.toggle('hidden',
-    !(available && data && data.credentialId && lockScreenMode() === 'unlock'));
+    !(available && data && data.credentialId && !data.disabled && lockScreenMode() === 'unlock'));
   const noteBtn = $('#btn-unlock-biometric');
   const n = currentNote();
   const hasSaved = !!(data && data.notePasswords && n && data.notePasswords[n.id]);
-  if (noteBtn) noteBtn.classList.toggle('hidden', !(available && data && data.credentialId && hasSaved));
+  if (noteBtn) noteBtn.classList.toggle('hidden', !(available && data && data.credentialId && !data.disabled && hasSaved));
 }
 
 /* Trava automática depois de um tempo parado (se houver PIN). */
@@ -4958,8 +5454,8 @@ function appendSettingsExtras(wrap) {
 
   // Segurança no aparelho
   const sec = settingsSection('👆 Segurança neste aparelho');
-  const hasBio = !!(webAuthnData() && webAuthnData().credentialId);
-  sec.innerHTML += '<p class="muted">Desbloqueie o PIN e as notas com senha usando a digital ou o rosto deste aparelho. ' +
+  const hasBio = biometricActiveHere();
+  sec.innerHTML += '<p class="muted">Desbloqueie com a digital ou o rosto deste aparelho. A digital é só deste aparelho e não vai para os outros — cada um ativa a sua. ' +
     'A senha da nota continua valendo em qualquer aparelho.</p>' +
     '<label>Travar automaticamente depois de parado<select id="m-pref-autolock">' +
     [[0, 'Nunca'], [5, '5 minutos'], [15, '15 minutos'], [30, '30 minutos']]
@@ -4972,10 +5468,12 @@ function appendSettingsExtras(wrap) {
   const bioOff = document.createElement('button');
   bioOff.type = 'button'; bioOff.className = 'btn-ghost'; bioOff.textContent = 'Remover digital/rosto deste aparelho';
   bioOff.addEventListener('click', () => {
-    try { localStorage.removeItem(WEBAUTHN_KEY); } catch (e) {}
-    refreshBiometricButtons();
+    removeBiometricHere();
     toast('Digital/rosto removido deste aparelho.');
   });
+  const bioTest = document.createElement('button');
+  bioTest.type = 'button'; bioTest.className = 'btn-ghost'; bioTest.textContent = '👆 Testar a digital/rosto deste aparelho';
+  bioTest.addEventListener('click', () => { testBiometricHere(); });
   const lockSave = document.createElement('button');
   lockSave.type = 'button'; lockSave.className = 'btn-primary'; lockSave.textContent = 'Salvar trava automática';
   lockSave.addEventListener('click', () => {
@@ -4983,7 +5481,7 @@ function appendSettingsExtras(wrap) {
     savePrefs(); armAutoLock();
     toast(prefs.autoLockMin ? 'Trava automática em ' + prefs.autoLockMin + ' minutos.' : 'Trava automática desligada.');
   });
-  sec.appendChild(bioBtn); sec.appendChild(bioOff); sec.appendChild(lockSave);
+  sec.appendChild(bioBtn); sec.appendChild(bioTest); sec.appendChild(bioOff); sec.appendChild(lockSave);
   wrap.appendChild(sec);
 
   // Impressão
@@ -5363,7 +5861,7 @@ function initExtras() {
     const n = currentNote();
     const pw = $('#lock-password').value;
     setTimeout(async () => {
-      if (n && pw && decryptedCache[n.id] !== undefined && webAuthnData() && webAuthnData().credentialId) {
+      if (n && pw && decryptedCache[n.id] !== undefined && biometricActiveHere()) {
         await rememberNotePassword(n.id, pw);
         refreshBiometricButtons();
       }
@@ -8525,7 +9023,10 @@ registerBiometric = async function () {
       }
     }
     if (!data.deviceSecret) data.deviceSecret = b64encode(crypto.getRandomValues(new Uint8Array(32)));
+    data.disabled = false;
+    data.bioStateAt = Date.now();
     saveWebAuthnData(data);
+    publishDeviceState(true);
     toast(data.prf
       ? 'Digital/rosto ativado com proteção reforçada neste aparelho.'
       : 'Digital/rosto ativado neste aparelho.');
@@ -8538,7 +9039,7 @@ registerBiometric = async function () {
 };
 verifyBiometric = async function () {
   const data = webAuthnData();
-  if (!data || !data.credentialId) return false;
+  if (!data || !data.credentialId || data.disabled) return false;
   if (data.prf && data.prfSalt) {
     const secret = await prfSecret(data.credentialId, data.prfSalt);
     if (!secret) return false;
@@ -8783,7 +9284,7 @@ appendSettingsExtras = function (wrap) {
   // Limitação da digital/PIN em linguagem simples
   const bioNote = settingsSection('🔐 O que a digital e o PIN protegem');
   const bioData = webAuthnData();
-  bioNote.innerHTML += '<p class="muted">O PIN e a digital protegem <strong>este aparelho</strong>: ' +
+  bioNote.innerHTML += '<p class="muted">O PIN é o mesmo em todos os aparelhos e sincroniza pela nuvem (só a prova segura dele, nunca o PIN em si). A digital é de cada aparelho e não viaja: ' +
     'quem pega seu celular desbloqueado não abre o caderno sem eles. ' +
     (bioData && bioData.prf
       ? 'Neste aparelho a proteção é reforçada: o segredo que guarda as senhas lembradas nasce da sua digital, não fica guardado e só existe na memória enquanto o app está aberto. '
@@ -8791,7 +9292,7 @@ appendSettingsExtras = function (wrap) {
     'As <strong>notas com senha</strong> são diferentes: elas são criptografadas de verdade e só abrem ' +
     'com a senha, em qualquer aparelho — e sem recuperação se você esquecer. ' +
     'Esquecer o PIN: em “Esqueci o PIN”, você confirma que é você entrando na sua conta Google ' +
-    '(ele pede a senha da conta, não é um clique só) e cria um PIN novo. Sem internet ou sem a conta, ' +
+    '(ele pede a senha da conta, não é um clique só) e cria um PIN novo, que passa a valer em todos os aparelhos. Sem internet ou sem a conta, ' +
     'não há como confirmar — por isso guarde o PIN num lugar seguro.</p>';
   wrap.appendChild(bioNote);
 };
@@ -11726,6 +12227,8 @@ registerBiometric = async function () {
     });
     const data = webAuthnData() || {};
     data.credentialId = b64encode(new Uint8Array(cred.rawId));
+    data.disabled = false;
+    data.bioStateAt = Date.now();
     delete data.deviceSecret; // segredo nunca fica guardado
     const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
     data.prf = false;
@@ -11743,6 +12246,7 @@ registerBiometric = async function () {
     }
     if (!data.prf) data.notePasswords = {};
     saveWebAuthnData(data);
+    publishDeviceState(true);
     toast(data.prf
       ? 'Digital/rosto ativado com proteção reforçada: o segredo nasce da sua digital e não fica guardado.'
       : 'Digital/rosto ativado para destravar o PIN. Neste aparelho o navegador não oferece a proteção ' +
@@ -11756,7 +12260,7 @@ registerBiometric = async function () {
 };
 verifyBiometric = async function () {
   const data = webAuthnData();
-  if (!data || !data.credentialId) return false;
+  if (!data || !data.credentialId || data.disabled) return false;
   if (data.prf && data.prfSalt) {
     const secret = await prfSecret(data.credentialId, data.prfSalt);
     if (!secret) return false;
