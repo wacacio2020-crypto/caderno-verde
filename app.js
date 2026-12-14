@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-3';
+const APP_VERSION = '2026-12-14-4';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);

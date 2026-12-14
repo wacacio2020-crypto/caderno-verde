@@ -1505,3 +1505,35 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
   }
 }
+
+/* ---- Editor em largura total (2026-12-14) ----
+ * Pedido do usuário a partir da prévia aprovada: o lado direito bem
+ * aproveitado, texto de ponta a ponta com só uma margem pequena de
+ * respiro, igual à captura de referência. Lista de notas e barra
+ * lateral ficam do mesmo tamanho. Sem coluna estreita centralizada,
+ * nem no modo foco. As barras de rolagem não foram mexidas. */
+@media screen {
+  .editor-pane {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  #view-editor, #editor-body { width: 100%; max-width: none; }
+  .note-editor {
+    width: 100%;
+    max-width: none;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  body.focus-mode .editor-pane {
+    max-width: none;
+    margin: 0;
+    width: 100%;
+  }
+}
+@media screen and (max-width: 900px) {
+  .editor-pane { padding-left: 14px; padding-right: 14px; }
+  .note-editor { padding-left: 14px; padding-right: 14px; }
+}
