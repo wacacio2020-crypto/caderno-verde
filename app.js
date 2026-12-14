@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-5';
+const APP_VERSION = '2026-12-14-6';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -4312,7 +4312,7 @@ function gotoFindHit(index) {
   const sel = window.getSelection();
   sel.removeAllRanges(); sel.addRange(range);
   const rect = range.getBoundingClientRect();
-  const pane = $('#editor-pane');
+  const pane = $('#note-editor');
   if (pane && rect.height) pane.scrollTop += rect.top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
   updateFindCount();
 }
@@ -4707,7 +4707,7 @@ function editorInputExtras() {
   // Máquina de escrever: mantém a linha do cursor no meio da tela.
   if (prefs.typewriter && sel && sel.rangeCount) {
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    const pane = $('#editor-pane');
+    const pane = $('#note-editor');
     if (pane && rect.height) {
       const target = pane.getBoundingClientRect().top + pane.clientHeight / 2;
       pane.scrollTop += rect.top - target;
@@ -5815,11 +5815,18 @@ function initExtras() {
     });
   }
   const pane = $('#editor-pane');
-  if (pane) pane.addEventListener('scroll', () => {
+  const notePane = $('#note-editor');
+  const syncTopBtn = () => {
     const top = $('#btn-top');
-    if (top) top.classList.toggle('hidden', pane.scrollTop < 400);
+    const scrolled = Math.max(pane ? pane.scrollTop : 0, notePane ? notePane.scrollTop : 0);
+    if (top) top.classList.toggle('hidden', scrolled < 400);
+  };
+  if (pane) pane.addEventListener('scroll', syncTopBtn);
+  if (notePane) notePane.addEventListener('scroll', syncTopBtn);
+  on('#btn-top', 'click', () => {
+    if (notePane && notePane.scrollTop > 0) notePane.scrollTo({ top: 0, behavior: 'smooth' });
+    else if (pane) pane.scrollTo({ top: 0, behavior: 'smooth' });
   });
-  on('#btn-top', 'click', () => { if (pane) pane.scrollTo({ top: 0, behavior: 'smooth' }); });
 
   // Slides: setas do teclado e toque.
   document.addEventListener('keydown', (e) => {

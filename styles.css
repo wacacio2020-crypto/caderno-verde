@@ -1644,3 +1644,67 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
   body.focus-mode .note-action-proxy { display: flex; }
   body.focus-mode span.note-action-proxy { display: block; }
 }
+
+/* ---- Nota ocupando a altura toda (2026-12-14) ----
+ * Correção a partir da captura real: a caixa de escrever tinha
+ * altura fixa (min-height) e embaixo sobrava um vazio enorme até o
+ * fim da tela. Agora o painel direito é uma coluna flexível de
+ * altura cheia: topo enxuto, formatação, título e linha discreta
+ * ficam no tamanho deles, a área da nota estica até o rodapé
+ * (contagem de palavras) e, com nota longa, quem rola é a própria
+ * área da nota — sem empurrar o rodapé para fora e sem segunda
+ * barra de rolagem na página. Vale no modo foco e no modo leitura.
+ * Início, Kanban e tela vazia continuam rolando no painel.
+ * Só em tela: a impressão segue com a nota inteira. */
+@media screen {
+  .editor-pane {
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+  #view-home, #view-kanban, #editor-empty {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  }
+  #view-editor {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  #view-editor > .editor-top,
+  #view-editor > .read-mode-banner,
+  #view-editor > .conflict-banner,
+  #view-editor > .pomodoro-bar,
+  #view-editor > .find-bar,
+  #view-editor > .note-locked { flex: none; }
+  #editor-body {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  #editor-body > .toolbar-wrap,
+  #editor-body > #note-title,
+  #editor-body > .editor-meta,
+  #editor-body > .note-details,
+  #editor-body > .tag-suggestions { flex: none; }
+  .note-editor {
+    flex: 1 1 auto; min-height: 80px;
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  /* Rodapé sempre colado embaixo; backlinks ficam acima dele,
+   * com altura limitada para não roubar a nota. */
+  #editor-body > .backlinks {
+    order: 1; flex: none;
+    max-height: 120px; overflow-y: auto;
+    margin-top: 8px;
+  }
+  #editor-body > .backlinks:empty { display: none; }
+  #editor-body > .editor-footer {
+    order: 2; flex: none; margin-top: 8px;
+  }
+}
+@media screen and (max-width: 900px) {
+  .editor-pane { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .note-editor { min-height: 60px; }
+  /* Teclado aberto: a barra de formatação flutua acima do teclado
+   * (regra existente) e o respiro embaixo continua valendo, agora
+   * dentro da coluna flexível, sem vazio na nota. */
+  body.kb-open #editor-body { padding-bottom: 84px; }
+}
