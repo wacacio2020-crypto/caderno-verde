@@ -1537,3 +1537,110 @@ body.simple-mode .dropdown-menu #btn-export-menu { display: none !important; }
   .editor-pane { padding-left: 14px; padding-right: 14px; }
   .note-editor { padding-left: 14px; padding-right: 14px; }
 }
+
+/* ---- Topo do editor enxuto (2026-12-14) ----
+ * Pedido do usuário a partir da prévia aprovada: tirar a faixa grande
+ * de botões do topo do editor e deixar a nota bem mais para cima,
+ * igual ao exemplo dele. As ações da nota (Concluir, favoritar,
+ * fixar, senha, buscar, índice, foco, exportar, lixeira) foram para
+ * a barra lateral esquerda, na seção "Ações da nota" — mesmos IDs e
+ * handlers, nenhuma função removida. No celular, onde a barra
+ * lateral some, as mesmas ações ficam no menu ⋯ do topo enxuto.
+ * Prioridade, vencimento e etiquetas viraram uma linha discreta
+ * embaixo do título. As barras de rolagem não foram mexidas. */
+@media screen {
+  .editor-pane { padding-top: 14px; }
+  /* Linha fina: caderno da nota, Salvo e o ⋯ */
+  .editor-top {
+    background: transparent; border: none;
+    border-bottom: 1px solid var(--border); border-radius: 0;
+    padding: 0 0 8px; margin-bottom: 8px; flex-wrap: nowrap;
+  }
+  .editor-top-left { flex: 1 1 auto; }
+  #note-notebook { min-height: 36px; font-size: 14px; }
+  .editor-top-tools { margin-left: auto; flex: none; }
+  /* Formatação numa fileira, logo abaixo do topo */
+  .toolbar { border-radius: 10px; }
+  .note-editor {
+    border-top: 1px solid var(--border); border-radius: 10px; margin-top: 6px;
+  }
+  /* Título grande logo depois da formatação */
+  #note-title { font-size: 30px; padding: 10px 0 2px; }
+  /* Linha discreta: etiquetas, prioridade e vencimento */
+  .editor-meta { margin: 2px 0 4px; gap: 6px 14px; font-size: 13px; }
+  .editor-meta .tag-editor { flex: 0 1 auto; }
+  .editor-meta .tag-editor input {
+    flex: none; width: 150px; min-width: 110px; min-height: 34px; padding: 5px 9px;
+  }
+  .editor-meta-main { align-items: center; gap: 14px; }
+  .editor-meta-main label {
+    flex-direction: row; align-items: center; gap: 6px; font-size: 12.5px;
+  }
+  .editor-meta-main select, .editor-meta-main input {
+    min-height: 34px; padding: 4px 7px; font-size: 13.5px;
+  }
+  .note-details { margin: 0 0 6px; }
+  .note-details summary { min-height: 30px; padding: 2px 6px; font-size: 12.5px; }
+  .tag-suggestions { margin-bottom: 6px; }
+
+  /* Ações da nota na barra lateral esquerda */
+  .note-actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  }
+  .note-actions > button,
+  .note-actions .export-trigger {
+    min-height: 44px; padding: 8px 10px; text-align: left;
+    background: transparent; color: var(--sidebar-text);
+    border: 1px solid var(--sidebar-dim); border-radius: 10px;
+    font-size: 13.5px; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  }
+  .note-actions > button:hover,
+  .note-actions .export-trigger:hover { background: var(--sidebar-2); border-color: var(--accent); }
+  .note-actions #btn-read-mode {
+    grid-column: 1 / -1; text-align: center;
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
+    font-size: 15px;
+  }
+  .note-actions #btn-read-mode:hover { background: var(--accent-dark); }
+  /* Rótulos dos botões cujo ícone o JS troca (estrela, alfinete, cadeado) */
+  .note-actions #btn-favorite::after { content: " Favoritar"; }
+  .note-actions #btn-pin::after { content: " Fixar"; }
+  .note-actions #btn-lock::after { content: " Senha"; }
+  .note-actions .icon-btn.active,
+  .note-actions .icon-btn[aria-pressed="true"] {
+    background: var(--accent-soft); color: var(--accent-dark); border-color: var(--accent);
+  }
+  .note-actions .icon-btn.icon-danger { color: #ff9d94; }
+  .note-actions .icon-btn.icon-danger:hover { background: rgba(255, 82, 82, .16); }
+  .note-actions .menu-wrap { grid-column: 1 / -1; display: flex; }
+  .note-actions .export-trigger {
+    flex: 1; display: inline-flex; align-items: center; justify-content: space-between;
+  }
+  /* Menu Exportar abre para cima: a seção fica perto do rodapé */
+  .note-actions .dropdown-menu {
+    left: 0; right: auto; top: auto; bottom: calc(100% + 6px);
+  }
+  /* No computador as ações estão na lateral; os atalhos do ⋯ são do celular */
+  .note-action-proxy { display: none; }
+  .note-action-proxy.hidden { display: none !important; }
+  body.simple-mode .dropdown-menu .proxy-export-menu { display: none !important; }
+}
+@media screen and (max-width: 900px) {
+  .editor-pane { padding-top: calc(60px + env(safe-area-inset-top)); }
+  .editor-top { align-items: center; }
+  .editor-top-left { flex-basis: auto; }
+  .editor-top-tools { width: auto; }
+  #note-notebook { flex: 1; }
+  /* Barra lateral some no celular: as ações moram no menu ⋯ */
+  .note-action-proxy { display: flex; }
+  span.note-action-proxy { display: block; }
+  .editor-meta .tag-editor { flex: 1 1 100%; }
+  .editor-meta .tag-editor input { flex: 1; width: auto; }
+  .editor-meta-main { margin-left: 0; }
+}
+@media screen {
+  /* Modo foco esconde a barra lateral: as ações voltam pelo menu ⋯ */
+  body.focus-mode .note-action-proxy { display: flex; }
+  body.focus-mode span.note-action-proxy { display: block; }
+}

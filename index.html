@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-14-4">
+  <link rel="stylesheet" href="styles.css?v=2026-12-14-5">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -127,6 +127,29 @@
           <button id="btn-manage-tags" class="btn-mini" type="button" title="Gerenciar etiquetas">Gerenciar</button>
         </div>
         <div id="tag-list" class="tag-list"></div>
+      </div>
+
+      <div class="sidebar-section note-actions-section hidden" id="note-actions-section">
+        <div class="sidebar-heading"><span>Ações da nota</span></div>
+        <div class="note-actions" role="toolbar" aria-label="Ações da nota aberta">
+            <button id="btn-read-mode" class="btn-primary btn-small editor-primary-action" type="button" title="Travar a edição para ler sem apagar nada">✓ Concluir</button>
+            <button id="btn-favorite" class="icon-btn" type="button" title="Favoritar" aria-label="Favoritar" aria-pressed="false">☆</button>
+            <button id="btn-pin" class="icon-btn" type="button" title="Fixar no topo" aria-label="Fixar no topo" aria-pressed="false">📌</button>
+            <button id="btn-lock" class="icon-btn" type="button" title="Proteger com senha" aria-label="Proteger com senha">🔒</button>
+            <button id="btn-find" class="icon-btn" type="button" title="Localizar e substituir (Ctrl+F)" aria-label="Localizar e substituir">🔍 Buscar</button>
+            <button id="btn-toc" class="icon-btn" type="button" title="Índice da nota" aria-label="Índice da nota">☰ Índice</button>
+            <button id="btn-focus" class="icon-btn" type="button" title="Modo foco com cronômetro" aria-label="Modo foco com cronômetro">🎯 Foco</button>
+            <div class="menu-wrap">
+              <button id="btn-export-dropdown" class="btn-ghost btn-small export-trigger" type="button" title="Exportar esta nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-export"><span class="export-label">⬇ Exportar</span><span aria-hidden="true">▾</span></button>
+              <div id="menu-export" class="dropdown-menu hidden" role="menu" aria-label="Exportar nota">
+                <button id="btn-export" class="dropdown-item" type="button" role="menuitem">⬇ Markdown (.md)</button>
+                <button id="btn-export-pdf" class="dropdown-item" type="button" role="menuitem">🖨️ PDF / Imprimir</button>
+                <span class="dropdown-sep" aria-hidden="true"></span>
+                <button id="btn-export-menu" class="dropdown-item" type="button" role="menuitem">⬇ Mais exportações…</button>
+              </div>
+            </div>
+            <button id="btn-trash" class="icon-btn icon-danger" type="button" title="Mover para a lixeira" aria-label="Mover para a lixeira">🗑️ Lixeira</button>
+        </div>
       </div>
 
       <div class="sidebar-footer">
@@ -252,33 +275,23 @@
             <select id="note-notebook" aria-label="Caderno da nota"></select>
             <span id="save-status" class="save-status" role="status">Salvo</span>
           </div>
-          <div class="editor-top-tools" role="toolbar" aria-label="Ações da nota">
-            <button id="btn-read-mode" class="btn-primary btn-small editor-primary-action" type="button" title="Travar a edição para ler sem apagar nada">✓ Concluir</button>
-            <span class="tb-sep" aria-hidden="true"></span>
-            <button id="btn-favorite" class="icon-btn" type="button" title="Favoritar" aria-label="Favoritar" aria-pressed="false">☆</button>
-            <button id="btn-pin" class="icon-btn" type="button" title="Fixar no topo" aria-label="Fixar no topo" aria-pressed="false">📌</button>
-            <button id="btn-lock" class="icon-btn" type="button" title="Proteger com senha" aria-label="Proteger com senha">🔒</button>
-            <span class="tb-sep editor-optional-action" aria-hidden="true"></span>
-            <button id="btn-find" class="icon-btn editor-optional-action" type="button" title="Localizar e substituir (Ctrl+F)" aria-label="Localizar e substituir">🔍</button>
-            <button id="btn-toc" class="icon-btn editor-optional-action" type="button" title="Índice da nota" aria-label="Índice da nota">☰</button>
-            <button id="btn-focus" class="icon-btn editor-optional-action" type="button" title="Modo foco com cronômetro" aria-label="Modo foco com cronômetro">🎯</button>
-            <span class="tb-sep" aria-hidden="true"></span>
-            <div class="menu-wrap">
-              <button id="btn-export-dropdown" class="btn-ghost btn-small export-trigger" type="button" title="Exportar esta nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-export"><span class="export-label">⬇ Exportar</span><span aria-hidden="true">▾</span></button>
-              <div id="menu-export" class="dropdown-menu hidden" role="menu" aria-label="Exportar nota">
-                <button id="btn-export" class="dropdown-item" type="button" role="menuitem">⬇ Markdown (.md)</button>
-                <button id="btn-export-pdf" class="dropdown-item" type="button" role="menuitem">🖨️ PDF / Imprimir</button>
-                <span class="dropdown-sep" aria-hidden="true"></span>
-                <button id="btn-export-menu" class="dropdown-item" type="button" role="menuitem">⬇ Mais exportações…</button>
-              </div>
-            </div>
+          <div class="editor-top-tools">
             <div class="menu-wrap">
               <button id="btn-editor-more" class="icon-btn" type="button" title="Mais ações da nota" aria-label="Mais ações da nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-editor-more">⋯</button>
               <div id="menu-editor-more" class="dropdown-menu hidden" role="menu" aria-label="Mais ações da nota">
-                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-find">🔍 Localizar e substituir</button>
-                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-toc">☰ Índice da nota</button>
-                <button class="dropdown-item mobile-only-menu-item" type="button" role="menuitem" data-click-target="btn-focus">🎯 Modo foco</button>
-                <span class="dropdown-sep mobile-only-menu-item" aria-hidden="true"></span>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-read-mode">✓ Concluir / Editar</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-favorite">⭐ Favoritar</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-pin">📌 Fixar no topo</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-lock">🔒 Senha da nota</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-find">🔍 Localizar e substituir</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-toc">☰ Índice da nota</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-focus">🎯 Modo foco</button>
+                <span class="dropdown-sep note-action-proxy" aria-hidden="true"></span>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-export">⬇ Exportar Markdown (.md)</button>
+                <button class="dropdown-item note-action-proxy" type="button" role="menuitem" data-click-target="btn-export-pdf">🖨️ Exportar PDF / Imprimir</button>
+                <button class="dropdown-item note-action-proxy proxy-export-menu" type="button" role="menuitem" data-click-target="btn-export-menu">⬇ Mais exportações…</button>
+                <button id="menu-proxy-trash" class="dropdown-item dropdown-danger note-action-proxy" type="button" role="menuitem" data-click-target="btn-trash">🗑️ Mover para a lixeira</button>
+                <span class="dropdown-sep note-action-proxy" aria-hidden="true"></span>
                 <button id="btn-speak" class="dropdown-item" type="button" role="menuitem">🔊 Ouvir a nota</button>
                 <button id="btn-slides" class="dropdown-item" type="button" role="menuitem">📽️ Apresentar como slides</button>
                 <button id="btn-compare" class="dropdown-item" type="button" role="menuitem">◫ Comparar com outra nota</button>
@@ -294,7 +307,6 @@
                 <button id="btn-delete-forever" class="dropdown-item dropdown-danger hidden" type="button" role="menuitem">🗑️ Excluir para sempre</button>
               </div>
             </div>
-            <button id="btn-trash" class="icon-btn icon-danger" type="button" title="Mover para a lixeira" aria-label="Mover para a lixeira">🗑️</button>
           </div>
         </div>
         <div id="read-mode-banner" class="read-mode-banner hidden" role="status">
@@ -336,47 +348,6 @@
         </div>
 
         <div id="editor-body">
-          <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
-          <div class="editor-meta">
-            <div class="tag-editor">
-              <span id="note-tags"></span>
-              <input id="tag-input" type="text" placeholder="+ etiqueta (ex.: #trabalho)" aria-label="Adicionar etiqueta">
-            </div>
-            <div class="editor-meta-main">
-              <label>Prioridade
-                <select id="note-priority">
-                  <option value="">Normal</option>
-                  <option value="high">🔴 Alta</option>
-                  <option value="medium">🟡 Média</option>
-                  <option value="low">🟢 Baixa</option>
-                </select>
-              </label>
-              <label>Vencimento
-                <input id="note-due" type="date">
-              </label>
-              <span id="reminder-badge" class="reminder-badge hidden"></span>
-            </div>
-          </div>
-          <details id="note-details" class="note-details">
-            <summary>Mais detalhes da nota</summary>
-            <div class="note-details-grid">
-              <label>Repetir
-                <select id="note-recurrence">
-                  <option value="">Não repete</option>
-                  <option value="weekly">Semanal</option>
-                  <option value="monthly">Mensal</option>
-                </select>
-              </label>
-              <label>Lembrete
-                <input id="note-reminder" type="datetime-local">
-              </label>
-              <label>Meta de palavras
-                <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
-              </label>
-              <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
-            </div>
-          </details>
-          <div id="tag-suggestions" class="tag-suggestions"></div>
           <div class="toolbar-wrap">
             <button class="tb-scroll-btn tb-scroll-left" type="button" title="Ver opções anteriores da barra" aria-label="Ver opções anteriores da barra de formatação" tabindex="-1">‹</button>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
@@ -438,6 +409,47 @@
           </div>
             <button class="tb-scroll-btn tb-scroll-right" type="button" title="Ver mais opções da barra" aria-label="Ver mais opções da barra de formatação" tabindex="-1">›</button>
           </div>
+          <input id="note-title" type="text" placeholder="Título da nota" maxlength="140" aria-label="Título da nota">
+          <div class="editor-meta">
+            <div class="tag-editor">
+              <span id="note-tags"></span>
+              <input id="tag-input" type="text" placeholder="+ etiqueta" aria-label="Adicionar etiqueta">
+            </div>
+            <div class="editor-meta-main">
+              <label>Prioridade
+                <select id="note-priority">
+                  <option value="">Normal</option>
+                  <option value="high">🔴 Alta</option>
+                  <option value="medium">🟡 Média</option>
+                  <option value="low">🟢 Baixa</option>
+                </select>
+              </label>
+              <label>Vencimento
+                <input id="note-due" type="date">
+              </label>
+              <span id="reminder-badge" class="reminder-badge hidden"></span>
+            </div>
+          </div>
+          <details id="note-details" class="note-details">
+            <summary>Mais detalhes da nota</summary>
+            <div class="note-details-grid">
+              <label>Repetir
+                <select id="note-recurrence">
+                  <option value="">Não repete</option>
+                  <option value="weekly">Semanal</option>
+                  <option value="monthly">Mensal</option>
+                </select>
+              </label>
+              <label>Lembrete
+                <input id="note-reminder" type="datetime-local">
+              </label>
+              <label>Meta de palavras
+                <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
+              </label>
+              <button id="btn-advance-due" class="btn-ghost btn-small hidden" type="button" title="Passar o vencimento para o próximo ciclo">⏭ Avançar prazo</button>
+            </div>
+          </details>
+          <div id="tag-suggestions" class="tag-suggestions"></div>
           <div id="note-editor" class="note-editor" contenteditable="true" data-placeholder="Escreva sua nota aqui…" spellcheck="true"></div>
           <div class="editor-footer">
             <span id="word-count" class="muted"></span>
@@ -503,6 +515,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-14-4"></script>
+  <script src="app.js?v=2026-12-14-5"></script>
 </body>
 </html>

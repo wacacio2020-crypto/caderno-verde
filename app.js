@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-4';
+const APP_VERSION = '2026-12-14-5';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -1519,6 +1519,9 @@ function renderAll() {
   $('#view-home').classList.toggle('hidden', !isHome);
   $('#view-kanban').classList.toggle('hidden', !isKanban);
   $('#view-editor').classList.toggle('hidden', !(state.openNoteId && !isKanban));
+  // Ações da nota na barra lateral: só com uma nota aberta.
+  const noteActions = $('#note-actions-section');
+  if (noteActions) noteActions.classList.toggle('hidden', !(state.openNoteId && !isKanban));
   $('#editor-empty').classList.toggle('hidden', !!(state.openNoteId || isHome || isKanban));
   $('#kanban-toggle').classList.toggle('hidden', !isKanban);
   if (state.openNoteId && !isKanban) renderEditor();
@@ -2222,6 +2225,8 @@ function renderEditor() {
   if (details && !keepTyping) details.open = !!(n.recurrence || n.reminderAt || n.wordGoal);
   const trashed = !!n.trashedAt;
   $('#btn-trash').classList.toggle('hidden', trashed);
+  const proxyTrash = $('#menu-proxy-trash');
+  if (proxyTrash) proxyTrash.classList.toggle('hidden', trashed);
   $('#btn-restore').classList.toggle('hidden', !trashed);
   $('#btn-delete-forever').classList.toggle('hidden', !trashed);
   $('#btn-duplicate').disabled = trashed;
