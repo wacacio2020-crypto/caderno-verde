@@ -1,0 +1,23 @@
+appId: br.com.wacacio.cadernoverde
+productName: Caderno Verde
+
+directories:
+  output: instaladores
+
+files:
+  - main.cjs
+  - package.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+artifactName: Caderno-Verde-Setup-${version}.${ext}
