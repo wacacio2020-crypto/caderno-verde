@@ -2288,3 +2288,11 @@ body.compact-toolbar .toolbar-menu-btn { min-height: 36px; padding: 5px 9px; fon
 @media (min-width: 901px) {
   .filter-chips { flex-wrap: wrap; overflow-x: visible; }
 }
+
+/* Rodada 2026-12-16-3 — menu de modelos inteiro, por cima de tudo.
+ * Posição fixa (calculada no app.js a partir do botão): não fica mais
+ * cortado pela área que rola da lateral nem escondido atrás da lista. */
+.dropdown-menu {
+  position: fixed; right: auto; z-index: 160;
+}
+.toolbar .dropdown-menu { z-index: 160; }

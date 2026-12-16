@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-16-2';
+const APP_VERSION = '2026-12-16-3';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -5595,6 +5595,33 @@ function updateEditorFlagButtons(n) {
     pin.classList.toggle('active', !!n.isPinned);
   }
 }
+/* Menu suspenso por cima de tudo: posição fixa calculada a partir do
+ * botão, presa dentro da tela. Antes ele era absoluto dentro da área
+ * que rola da lateral e abria cortado/escondido atrás da lista. */
+function positionDropdownMenu(panel, trigger) {
+  if (!panel || !trigger || panel.classList.contains('hidden')) return;
+  const margin = 8;
+  const rect = trigger.getBoundingClientRect();
+  panel.style.maxHeight = '';
+  const width = panel.offsetWidth;
+  const height = panel.offsetHeight;
+  let left = panel.classList.contains('dropdown-menu-left')
+    ? rect.left
+    : rect.right - width;
+  left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+  const spaceBelow = window.innerHeight - rect.bottom - 6 - margin;
+  const spaceAbove = rect.top - 6 - margin;
+  let top;
+  if (height > spaceBelow && spaceAbove > spaceBelow) {
+    panel.style.maxHeight = Math.max(160, spaceAbove) + 'px';
+    top = Math.max(margin, rect.top - 6 - Math.min(height, Math.max(160, spaceAbove)));
+  } else {
+    panel.style.maxHeight = Math.max(160, spaceBelow) + 'px';
+    top = rect.bottom + 6;
+  }
+  panel.style.left = left + 'px';
+  panel.style.top = top + 'px';
+}
 function closeDropdownMenus(opts) {
   const returnFocus = !!(opts && opts.returnFocus);
   let focusTarget = null;
@@ -5697,6 +5724,7 @@ function initButtonLayout() {
       if (wasOpen) return;
       if (panel.id === 'menu-new-note') buildNewNoteMenu(panel);
       panel.classList.remove('hidden');
+      positionDropdownMenu(panel, trigger);
       trigger.setAttribute('aria-expanded', 'true');
       if (focusFirst) {
         const first = panel.querySelector('.dropdown-item:not(:disabled):not(.hidden)');
@@ -5744,6 +5772,16 @@ function initButtonLayout() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest || !e.target.closest('.menu-wrap')) closeDropdownMenus();
   });
+  // Se a tela girar/redimensionar ou algo rolar com o menu aberto,
+  // ele acompanha o botão e continua inteiro dentro da tela.
+  const repositionOpenMenu = (e) => {
+    const open = document.querySelector('.dropdown-menu:not(.hidden)');
+    if (!open || (e && e.target === open)) return;
+    const trigger = document.querySelector('[data-menu-button="' + open.id + '"]');
+    if (trigger) positionDropdownMenu(open, trigger);
+  };
+  window.addEventListener('resize', repositionOpenMenu);
+  document.addEventListener('scroll', repositionOpenMenu, true);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     const open = document.querySelector('.dropdown-menu:not(.hidden)');
