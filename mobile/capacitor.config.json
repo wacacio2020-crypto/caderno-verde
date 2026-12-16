@@ -1,0 +1,15 @@
+{
+  "appId": "br.com.wacacio.cadernoverde",
+  "appName": "Caderno Verde",
+  "webDir": "www",
+  "server": {
+    "url": "https://wacacio2020-crypto.github.io/caderno-verde/",
+    "cleartext": false,
+    "allowNavigation": [
+      "wacacio2020-crypto.github.io",
+      "*.google.com",
+      "*.firebaseapp.com",
+      "*.web.app"
+    ]
+  }
+}
