@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-14-9">
+  <link rel="stylesheet" href="styles.css?v=2026-12-16-1">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -71,16 +71,20 @@
       </div>
 
       <nav class="nav" aria-label="Navegação principal">
+        <div class="sidebar-heading nav-group-heading"><span>Principais</span></div>
         <button class="nav-item" data-view="home" type="button"><span class="nav-label">🏠 Início</span><span class="count"></span></button>
         <button class="nav-item" data-view="inbox" type="button"><span class="nav-label">📥 Caixa de entrada</span><span class="count"></span></button>
+        <button class="nav-item" data-view="recent" type="button"><span class="nav-label">🕒 Recentes</span><span class="count"></span></button>
+        <button class="nav-item" data-view="favorites" type="button"><span class="nav-label">⭐ Favoritos</span><span class="count"></span></button>
+        <button class="nav-item" data-view="locked" type="button"><span class="nav-label">🔐 Notas com senha</span><span class="count"></span></button>
+        <div class="sidebar-heading nav-group-heading"><span>Organizar</span></div>
         <button class="nav-item" data-view="tasks" type="button"><span class="nav-label">✅ Tarefas</span><span class="count"></span></button>
         <button class="nav-item" data-view="alltasks" type="button"><span class="nav-label">☑ Todas as tarefas</span><span class="count"></span></button>
         <button class="nav-item" data-view="kanban" type="button"><span class="nav-label">🗂️ Kanban</span><span class="count"></span></button>
-        <button class="nav-item" data-view="favorites" type="button"><span class="nav-label">⭐ Favoritos</span><span class="count"></span></button>
-        <button class="nav-item" data-view="archived" type="button"><span class="nav-label">📦 Arquivadas</span><span class="count"></span></button>
-        <button class="nav-item" data-view="recent" type="button"><span class="nav-label">🕒 Recentes</span><span class="count"></span></button>
         <button class="nav-item" data-view="deadlines" type="button"><span class="nav-label">⏰ Prazos</span><span class="count"></span></button>
         <button class="nav-item" data-view="reminders" type="button"><span class="nav-label">🔔 Lembretes</span><span class="count"></span></button>
+        <div class="sidebar-heading nav-group-heading"><span>Guardadas</span></div>
+        <button class="nav-item" data-view="archived" type="button"><span class="nav-label">📦 Arquivadas</span><span class="count"></span></button>
         <button class="nav-item" data-view="trash" type="button"><span class="nav-label">🗑️ Lixeira</span><span class="count"></span></button>
       </nav>
 
@@ -155,7 +159,8 @@
       <div class="sidebar-footer">
         <div class="sidebar-tools" aria-label="Ferramentas do caderno">
           <button id="btn-import" class="btn-ghost" type="button" title="Importar (Evernote, WhatsApp, Google Keep, backup e arquivos)">📥 Importar</button>
-          <button id="btn-backup" class="btn-ghost" type="button" title="Backup de todas as notas">💾 Backup</button>
+          <button id="btn-backup" class="btn-ghost" type="button" title="Backup de todas as notas">💾 Fazer backup</button>
+          <button id="btn-preferences" class="btn-ghost" type="button" title="Preferências e configurações">⚙️ Preferências</button>
           <button id="btn-graph" class="btn-ghost" type="button" title="Grafo de notas">🕸️ Grafo</button>
           <button id="btn-stats" class="btn-ghost" type="button" title="Estatísticas e calendário">📊 Estatísticas</button>
           <button id="btn-flashcards" class="btn-ghost" type="button" title="Revisão (flashcards)">🃏 Revisão</button>
@@ -186,12 +191,14 @@
           <h2 id="list-title">Notas</h2>
           <span id="list-count" class="list-count" role="status"></span>
           <div class="list-head-actions">
+            <button id="btn-sync-now" class="btn-ghost btn-small btn-sync-now" type="button" title="Sincronizar agora com a nuvem">☁ Sincronizar</button>
             <button id="btn-list-mode" class="icon-btn" type="button" title="Mudar exibição da lista (lista, grade, compacta)" aria-label="Mudar exibição da lista">▦</button>
             <button id="btn-new-note-2" class="btn-primary btn-small list-new-note" type="button" title="Nova nota (Alt+N)">+ Nova</button>
           </div>
         </div>
+        <div id="mobile-sync-status" class="mobile-sync-status" role="status"></div>
         <div class="search-box">
-          <input id="search-input" type="search" placeholder="Buscar notas, tags… (Alt+B)" aria-label="Buscar notas">
+          <input id="search-input" type="search" placeholder="Buscar: palavra, “frase exata”, -termo, #etiqueta" aria-label="Buscar notas">
           <button id="btn-save-search" class="icon-btn save-search-btn hidden" type="button" title="Salvar esta busca na barra lateral" aria-label="Salvar esta busca na barra lateral">⭐</button>
         </div>
       </div>
@@ -275,6 +282,7 @@
             <label class="note-notebook-label" for="note-notebook">📗 Caderno:</label>
             <select id="note-notebook" aria-label="Caderno da nota" title="Caderno onde esta nota está guardada. Toque para trocar de caderno."></select>
             <span id="save-status" class="save-status" role="status">Salvo</span>
+            <span id="edit-state-badge" class="edit-state-badge" role="status">✏️ Editando</span>
           </div>
           <div class="editor-top-tools">
             <div class="menu-wrap">
@@ -516,6 +524,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-14-9"></script>
+  <script src="app.js?v=2026-12-16-1"></script>
 </body>
 </html>

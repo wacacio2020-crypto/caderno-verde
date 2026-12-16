@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-14-9';
+const APP_VERSION = '2026-12-16-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -819,11 +819,11 @@ function subscribeCloud() {
   const cols = userCollections();
   state.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   state.unsubscribers = [
-    cols.notebooks.orderBy('createdAt').onSnapshot((snap) => {
+    cols.notebooks.orderBy('createdAt').onSnapshot((snap) => { state.syncError = null;
       state.notebooks = snap.docs.map((d) => normalizeNotebook({ id: d.id, ...d.data() }));
       scheduleRenderAll();
-    }, (e) => console.error('Erro ao ouvir cadernos:', e)),
-    cols.notes.orderBy('updatedAt', 'desc').onSnapshot((snap) => {
+    }, (e) => onCloudReadError('cadernos', e)),
+    cols.notes.orderBy('updatedAt', 'desc').onSnapshot((snap) => { state.syncError = null;
       // Indicador honesto de envio: há alterações ainda não confirmadas?
       state.pendingWrites = !!(snap.metadata && snap.metadata.hasPendingWrites);
       updateSyncStatus();
@@ -851,7 +851,7 @@ function subscribeCloud() {
       }
       scheduleRenderAll();
       updateAppBadge();
-    }, (e) => console.error('Erro ao ouvir notas:', e))
+    }, (e) => onCloudReadError('notas', e))
   ];
   // PIN sincronizado e aparelhos com biometria: ouve mesmo bloqueado,
   // para aparelho novo pedir o PIN da conta e troca feita em outro
@@ -1428,6 +1428,7 @@ function filteredNotes() {
     list = activeNotes();
     if (state.view === 'inbox') list = list.filter((n) => !n.notebookId);
     if (state.view === 'favorites') list = list.filter((n) => n.isFavorite);
+    if (state.view === 'locked') list = list.filter((n) => n.isLocked);
     if (state.view === 'reminders') list = list.filter((n) => n.reminderAt);
     if (state.view === 'recent') list = list.filter((n) => Date.now() - new Date(n.updatedAt).getTime() < 30 * 24 * 3600 * 1000);
     if (state.view === 'deadlines') list = list.filter((n) => n.dueDate || n.reminderAt);
@@ -1467,6 +1468,7 @@ function viewTitle() {
   if (state.view === 'alltasks') return 'Todas as tarefas';
   if (state.view === 'kanban') return 'Kanban';
   if (state.view === 'favorites') return 'Favoritos';
+  if (state.view === 'locked') return 'Notas com senha';
   if (state.view === 'archived') return 'Arquivadas';
   if (state.view === 'reminders') return 'Lembretes';
   if (state.view === 'recent') return 'Recentes';
@@ -1493,7 +1495,7 @@ function checkBackupReminder() {
 function renderAll() {
   renderSidebar();
   const navCounts = { home: 0, inbox: 0, trash: 0, tasks: 0, reminders: 0, archived: 0,
-    recent: 0, deadlines: 0, favorites: 0, kanban: 0, alltasks: 0 };
+    recent: 0, deadlines: 0, favorites: 0, kanban: 0, alltasks: 0, locked: 0 };
   const recentLimit = Date.now() - 30 * 24 * 3600 * 1000;
   state.notes.forEach((n) => {
     if (n.trashedAt) { navCounts.trash++; return; }
@@ -1505,6 +1507,7 @@ function renderAll() {
     if (new Date(n.updatedAt).getTime() >= recentLimit) navCounts.recent++;
     if (n.dueDate || n.reminderAt) navCounts.deadlines++;
     if (n.isFavorite) navCounts.favorites++;
+    if (n.isLocked) navCounts.locked++;
   });
   navCounts.alltasks = countOpenTasks();
   $$('.nav-item').forEach((b) => {
@@ -1673,7 +1676,7 @@ let draggedNoteId = null;
 /* Reordenar só vale sem busca/tag e fora da lixeira e de arquivadas (igual ao NotaViva). */
 function canReorderList() {
   if (state.selectMode) return false; // não arrastar enquanto seleciona em lote
-  return ['home', 'inbox', 'favorites', 'notebook', 'reminders'].includes(state.view) &&
+  return ['home', 'inbox', 'favorites', 'locked', 'notebook', 'reminders'].includes(state.view) &&
     !state.query.trim() && !state.viewTag && filteredNotes().length > 1;
 }
 /* Progresso do checklist de uma nota (igual ao NotaViva): null sem checkbox,
@@ -1813,6 +1816,7 @@ function batchCancel() {
 }
 function noteListItem(n, opts) {
   const li = document.createElement('li');
+  li.dataset.noteId = n.id;
   if (n.isPinned) li.className = 'pinned';
   if (state.openNoteId === n.id) li.classList.add('selected');
   if (state.selectMode && state.selectedIds.includes(n.id)) li.classList.add('batch-selected');
@@ -3666,7 +3670,7 @@ const prefs = Object.assign({
   privacyBlur: false,
   simpleMode: false,
   typewriter: false,
-  autoLockMin: 0,           // 0 = desligado; 5/15/30
+  autoLockMin: 5,           // ligada de fábrica: 5 min (0 = desligado; 5/15/30)
   listMode: 'list',         // list | grid | compact
   sidebarWidth: 280,
   listWidth: 340,
@@ -3717,7 +3721,7 @@ function restoreSession() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) {}
   if (!s) return;
-  const views = ['home', 'inbox', 'tasks', 'alltasks', 'kanban', 'favorites', 'archived', 'reminders', 'recent', 'deadlines', 'trash', 'notebook'];
+  const views = ['home', 'inbox', 'tasks', 'alltasks', 'kanban', 'favorites', 'locked', 'archived', 'reminders', 'recent', 'deadlines', 'trash', 'notebook'];
   if (views.includes(s.view)) state.view = s.view;
   if (s.viewNotebookId && state.notebooks.some((nb) => nb.id === s.viewNotebookId)) state.viewNotebookId = s.viewNotebookId;
   else if (state.view === 'notebook') state.view = 'home';
@@ -5424,8 +5428,9 @@ function appendSettingsExtras(wrap) {
   const ap = settingsSection('🎨 Aparência');
   ap.innerHTML +=
     '<label>Tema<select id="m-pref-theme">' +
-    [['auto', 'Automático (segue o aparelho)'], ['light', 'Claro'], ['dark', 'Escuro'], ['sepia', 'Sépia'], ['contrast', 'Alto contraste']]
+    [['auto', 'Automático (segue o aparelho)']].concat(CV_THEMES.map((t) => [t[0], t[1] + (t[2] ? ' (escuro)' : ' (claro)')]))
       .map(([v, l]) => '<option value="' + v + '"' + (prefs.theme === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>' +
+    '<p class="muted">São 50 temas harmoniosos (25 claros e 25 escuros). Toque num tema da grade abaixo para aplicar na hora. A cor de destaque manual só vale no tema Automático — nos temas da grade, tudo combina sozinho.</p><div id="cv-theme-gallery" class="cv-theme-gallery"></div>' +
     '<label>Cor de destaque<input id="m-pref-accent" type="color" value="' + esc(prefs.accent || '#00a82d') + '"></label>' +
     '<label>Fonte do editor<select id="m-pref-font">' +
     [['sans', 'Sem serifa (padrão)'], ['serif', 'Com serifa (livro)'], ['mono', 'Monoespaçada']]
@@ -7261,7 +7266,7 @@ function persistScratchpad() {
 let prefsCloudReady = false;
 let prefsSyncTimer = null;
 const PREFS_SYNC_KEYS = ['theme', 'accent', 'editorFont', 'fontSize', 'lineHeight', 'spellcheck',
-  'compactToolbar', 'privacyBlur', 'simpleMode', 'typewriter', 'autoLockMin', 'listMode',
+  'compactToolbar', 'privacyBlur', 'simpleMode', 'typewriter', 'autoLockMin', 'autoLockDefaultV2', 'listMode',
   'printTags', 'printDate', 'printHideDone', 'savedSearches', 'dailyWordGoal', 'collapsedNotebooks',
   'notifications'];
 function syncPrefsToCloud() {
@@ -11647,6 +11652,8 @@ noteMatchesParsed = function (n, parsed) {
   // sem as palavras/etiquetas já conferidas pelo índice.
   return _noteMatchesParsed4(n, {
     words: [], tags: [], notebooks: parsed.notebooks, has: parsed.has,
+    phrases: parsed.phrases || [], negWords: parsed.negWords || [],
+    negPhrases: parsed.negPhrases || [],
     priority: parsed.priority, before: parsed.before, after: parsed.after
   });
 };
@@ -13773,3 +13780,495 @@ appendSettingsExtras = function (wrap) {
   sec.appendChild(result);
   wrap.appendChild(sec);
 };
+
+/* =====================================================================
+ * Rodada 2026-12-16 — correções da análise do Caderno Verde:
+ * sincronização que avisa, 50 temas harmoniosos, Sincronizar visível
+ * no celular, lateral agrupada com Notas com senha, janela média sem
+ * espremer, arrastar com o dedo, selinho de estado, busca com frase
+ * exata/-termo/#etiqueta, leitor de imagem/texto/áudio, trava
+ * automática ligada de fábrica e backup automático com os arquivos
+ * do Drive. Segurança intacta: PIN/biometria, Google só dentro.
+ * ===================================================================== */
+
+/* ---------- 50 temas harmoniosos (25 claros + 25 escuros) ----------
+ * [id, nome, escuro, fundo, destaque, lateral] — paletas inteiras em
+ * styles.css, contraste calculado (texto ≥10:1, secundário ≥5,2:1,
+ * texto sobre o botão ≥4,7:1). Os 4 temas antigos (light, dark,
+ * sepia, contrast) entraram na grade sem duplicar; tema já salvo
+ * continua valendo com o mesmo id. */
+const CV_THEMES = [["light", "Claro quente", 0, "#eaf5ee", "#268245", "#144323"], ["sepia", "Sépia papel", 0, "#f5f1ea", "#8d6a35", "#3f2f18"], ["menta-clara", "Menta clara", 0, "#eaf5f1", "#318160", "#183f2f"], ["oceano-claro", "Oceano claro", 0, "#eaf1f5", "#27749b", "#143343"], ["ceu-azul", "Céu azul", 0, "#eaeff5", "#225da0", "#142a43"], ["lavanda", "Lavanda", 0, "#eeeaf5", "#55358d", "#26183f"], ["rosa-suave", "Rosa suave", 0, "#f5eaef", "#913059", "#411628"], ["pessego", "Pêssego", 0, "#f5eeea", "#a05022", "#432514"], ["areia", "Areia", 0, "#f5f2ea", "#896f34", "#3d321a"], ["coral-claro", "Coral claro", 0, "#f5ecea", "#a03722", "#431b14"], ["ambar-claro", "Âmbar claro", 0, "#f5f1ea", "#936915", "#433314"], ["limao", "Limão", 0, "#f5f5ea", "#73761e", "#424314"], ["lilas", "Lilás", 0, "#f1eaf5", "#6d358d", "#31183f"], ["turquesa-clara", "Turquesa clara", 0, "#eaf5f5", "#257e7b", "#144342"], ["esmeralda-clara", "Esmeralda clara", 0, "#eaf5f0", "#268257", "#14432d"], ["jade-claro", "Jade claro", 0, "#eaf5f3", "#2a7e6d", "#164138"], ["blush", "Blush", 0, "#f5eaec", "#8d3547", "#3f1820"], ["terracota-clara", "Terracota clara", 0, "#f5edea", "#96482c", "#432014"], ["caramelo-claro", "Caramelo claro", 0, "#f5f0ea", "#96642c", "#432d14"], ["creme", "Creme", 0, "#f5f3ea", "#857232", "#3b331c"], ["marfim", "Marfim", 0, "#f4f1ec", "#856f32", "#38311e"], ["perola", "Pérola", 0, "#edeff2", "#35528d", "#1e2738"], ["prata-clara", "Prata clara", 0, "#eeeff2", "#35528d", "#1e2738"], ["pergaminho", "Pergaminho", 0, "#f5f1ea", "#8d6f35", "#3d311a"], ["jornal", "Jornal", 0, "#f1f0ee", "#8d6f35", "#38301e"], ["dark", "Escuro verde", 1, "#0c1d12", "#53c679", "#08170d"], ["contrast", "Alto contraste", 1, "#000000", "#00ff66", "#000000"], ["floresta", "Floresta", 1, "#0c1d13", "#59c084", "#08160e"], ["oceano-escuro", "Oceano escuro", 1, "#0c161d", "#4798d1", "#071118"], ["ardosia", "Ardósia", 1, "#0e131b", "#6b91c7", "#0b0f14"], ["grafite", "Grafite", 1, "#121416", "#7290ca", "#0b0e14"], ["meia-noite", "Meia-noite", 1, "#0c0e1d", "#7985d8", "#070918"], ["ameixa", "Ameixa", 1, "#180c1d", "#b676cb", "#130816"], ["vinho", "Vinho", 1, "#1d0c10", "#cf6e86", "#17080b"], ["cafe", "Café", 1, "#1d130c", "#c08559", "#160e08"], ["oliva-escuro", "Oliva escuro", 1, "#181d0c", "#a1c059", "#121509"], ["petroleo", "Petróleo", 1, "#0c1a1d", "#4db6cb", "#071518"], ["violeta-escuro", "Violeta escuro", 1, "#140c1d", "#a275d7", "#0f0718"], ["indigo", "Índigo", 1, "#0d0c1d", "#8481df", "#070718"], ["marinho", "Marinho", 1, "#0c111d", "#688bdf", "#070c18"], ["ciano-escuro", "Ciano escuro", 1, "#0c1a1d", "#3cc2dd", "#071518"], ["musgo", "Musgo", 1, "#101d0c", "#72c059", "#0c1509"], ["samambaia", "Samambaia", 1, "#0c1d10", "#59c072", "#08160c"], ["magenta-escuro", "Magenta escuro", 1, "#1d0c18", "#d369b3", "#180713"], ["rubi", "Rubi", 1, "#1d0c0e", "#da6c7b", "#180709"], ["chocolate", "Chocolate", 1, "#1d130c", "#c68153", "#170e08"], ["carvao", "Carvão", 1, "#151313", "#cd7a7a", "#140b0b"], ["sepia-escuro", "Sépia escuro", 1, "#1d150c", "#c09359", "#161008"], ["neon-noturno", "Neon noturno", 1, "#0c1d17", "#2beead", "#071812"], ["uva", "Uva", 1, "#1a0c1d", "#c26ecf", "#150817"]];
+
+/* ---------- 1) sincronização que nunca falha em silêncio ---------- */
+function onCloudReadError(where, e) {
+  console.error('Erro ao ouvir ' + where + ':', e);
+  state.syncError = 'leitura';
+  updateSyncStatus();
+  toast('⚠️ Não consegui ler suas ' + where + ' da nuvem agora. O que está na tela pode estar desatualizado — confira a internet e toque em ☁ Sincronizar.', null, null, 12000);
+}
+const _deleteDoc6 = deleteDoc;
+deleteDoc = async function (col, id) {
+  if (state.mode !== 'cloud') return _deleteDoc6(col, id);
+  try {
+    await userCollections()[col].doc(String(id)).delete();
+    return true;
+  } catch (e) {
+    console.error('Erro ao excluir na nuvem:', e);
+    state.syncError = 'exclusao';
+    updateSyncStatus();
+    toast('⚠️ A nuvem recusou a exclusão: ' + (col === 'notes' ? 'a nota' : 'o caderno') +
+      ' NÃO foi apagado(a) na nuvem e pode reaparecer ao sincronizar. Confira a internet e tente de novo.', null, null, 14000);
+    return false;
+  }
+};
+const _updateSyncStatus6 = updateSyncStatus;
+updateSyncStatus = function () {
+  _updateSyncStatus6();
+  const sync = $('#sync-status');
+  const mobile = $('#mobile-sync-status');
+  let text = sync ? sync.textContent : '';
+  if (state.syncError && state.mode === 'cloud') {
+    text = '⚠️ Nuvem: erro de sincronização — NÃO está tudo sincronizado. Toque em ☁ Sincronizar.';
+    if (sync) { sync.textContent = text; sync.className = 'sync-status error'; }
+  }
+  if (mobile) mobile.textContent = text;
+  const btn = $('#btn-sync-now');
+  if (btn && !btn.disabled) {
+    btn.textContent = state.syncError ? '☁ Sincronizar ⚠️' : '☁ Sincronizar';
+  }
+};
+async function syncNow6() {
+  const btn = $('#btn-sync-now');
+  if (state.mode !== 'cloud' || !state.user || !state.user.email) {
+    toast('Conecte o Google para sincronizar na nuvem.');
+    signInGoogle();
+    return;
+  }
+  if (!navigator.onLine) {
+    toast('⚠️ Sem internet agora. Suas alterações ficam neste aparelho e sobem quando a internet voltar.');
+    updateSyncStatus();
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '☁ Sincronizando…'; }
+  try {
+    if (db && db.waitForPendingWrites) {
+      await Promise.race([
+        db.waitForPendingWrites(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000))
+      ]);
+    }
+    state.syncError = null;
+    updateSyncStatus();
+    toast(state.pendingWrites
+      ? '☁️ Ainda há alterações sendo enviadas…'
+      : '☁️ Sincronizado agora ✓');
+  } catch (e) {
+    state.syncError = 'envio';
+    updateSyncStatus();
+    toast('⚠️ Não consegui confirmar a sincronização agora. Confira a internet e toque em ☁ Sincronizar de novo.', null, null, 12000);
+  } finally {
+    if (btn) { btn.disabled = false; }
+    updateSyncStatus();
+  }
+}
+
+/* ---------- 2) temas: tudo deriva do tema, sem cor fixa destoando ---------- */
+const _applyPrefs6 = applyPrefs;
+applyPrefs = function () {
+  _applyPrefs6();
+  const root = document.documentElement;
+  if (prefs.theme && prefs.theme !== 'auto') {
+    /* Nos temas da grade a paleta é inteira: a cor de destaque manual
+     * (que só trocava o botão e destoava da lateral) não entra. */
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-dark');
+  }
+  try {
+    const sidebar = getComputedStyle(root).getPropertyValue('--sidebar').trim();
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta && sidebar) meta.setAttribute('content', sidebar);
+  } catch (e) {}
+};
+const _appendSettingsExtras6b = appendSettingsExtras;
+appendSettingsExtras = function (wrap) {
+  _appendSettingsExtras6b(wrap);
+  const gallery = wrap.querySelector('#cv-theme-gallery');
+  const select = wrap.querySelector('#m-pref-theme');
+  if (!gallery || !select) return;
+  const mark = () => {
+    gallery.querySelectorAll('.cv-theme-card').forEach((c) => {
+      c.classList.toggle('selected', c.dataset.themeId === prefs.theme);
+      c.setAttribute('aria-pressed', c.dataset.themeId === prefs.theme ? 'true' : 'false');
+    });
+  };
+  CV_THEMES.forEach((t) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cv-theme-card';
+    b.dataset.themeId = t[0];
+    b.title = t[1] + (t[2] ? ' (escuro)' : ' (claro)');
+    b.setAttribute('aria-label', 'Tema ' + t[1]);
+    b.innerHTML = '<span class="cv-theme-swatches">' +
+      '<i style="background:' + t[5] + '"></i>' +
+      '<i style="background:' + t[3] + '"></i>' +
+      '<i style="background:' + t[4] + '"></i></span>' +
+      '<span class="cv-theme-name">' + esc(t[1]) + '</span>';
+    b.addEventListener('click', () => {
+      prefs.theme = t[0];
+      select.value = t[0];
+      savePrefs(); applyPrefs(); renderList(); mark();
+      toast('Tema aplicado: ' + t[1] + '.');
+    });
+    gallery.appendChild(b);
+  });
+  select.addEventListener('change', () => { prefs.theme = select.value; savePrefs(); applyPrefs(); mark(); });
+  mark();
+};
+
+/* ---------- 7) selinho Editando / Trancada / Concluída ---------- */
+function updateEditStateBadge() {
+  const badge = $('#edit-state-badge');
+  if (!badge) return;
+  const n = currentNote();
+  if (!n) { badge.textContent = ''; badge.className = 'edit-state-badge hidden'; return; }
+  badge.classList.remove('hidden');
+  if (n.isLocked && !decryptedCache[n.id]) {
+    badge.textContent = '🔒 Trancada';
+    badge.className = 'edit-state-badge locked';
+  } else if (readMode) {
+    badge.textContent = '✓ Concluída';
+    badge.className = 'edit-state-badge done';
+  } else {
+    badge.textContent = '✏️ Editando';
+    badge.className = 'edit-state-badge editing';
+  }
+}
+const _renderEditor6 = renderEditor;
+renderEditor = function () { _renderEditor6(); updateEditStateBadge(); };
+const _updateReadModeUi6 = updateReadModeUi;
+updateReadModeUi = function () { _updateReadModeUi6(); updateEditStateBadge(); };
+
+/* ---------- 8) busca: "frase exata", -termo, #etiqueta ---------- */
+function parseQuery(raw) {
+  const parsed = { words: [], phrases: [], negWords: [], negPhrases: [], tags: [], notebooks: [], has: [], priority: null, before: null, after: null };
+  const text = String(raw || '');
+  const tokens = [];
+  const re = /-?"([^"]+)"|\S+/g;
+  let m;
+  while ((m = re.exec(text)) !== null) tokens.push(m[0]);
+  tokens.forEach((token) => {
+    let neg = false;
+    if (token.startsWith('-') && token.length > 1) { neg = true; token = token.slice(1); }
+    if (token.startsWith('"') && token.endsWith('"') && token.length > 2) {
+      const phrase = norm(token.slice(1, -1)).trim();
+      if (phrase) {
+        (neg ? parsed.negPhrases : parsed.phrases).push(phrase);
+        if (!neg) phrase.split(/\s+/).forEach((w) => { if (w) parsed.words.push(w); });
+      }
+      return;
+    }
+    if (token.startsWith('#') && token.length > 1) {
+      if (!neg) parsed.tags.push(norm(token.slice(1)));
+      else parsed.negWords.push('#' + norm(token.slice(1)));
+      return;
+    }
+    const op = token.match(/^([a-zç]+):(.+)$/i);
+    if (op && !neg) {
+      const key = norm(op[1]);
+      const value = op[2];
+      if (key === 'tag' || key === 'etiqueta') { parsed.tags.push(norm(value.replace(/^#/, ''))); return; }
+      if (key === 'caderno') { parsed.notebooks.push(norm(value)); return; }
+      if (key === 'tem') { parsed.has.push(norm(value)); return; }
+      if (key === 'prioridade') { parsed.priority = norm(value); return; }
+      if (key === 'antes') { parsed.before = value; return; }
+      if (key === 'depois') { parsed.after = value; return; }
+    }
+    (neg ? parsed.negWords : parsed.words).push(norm(token.replace(/^#/, '')));
+  });
+  return parsed;
+}
+function noteMatchesParsed(n, parsed) {
+  const hay = norm(n.title + ' ' + (n.isLocked ? '' : (n.contentText || '')) + ' ' + (n.tags || []).join(' '));
+  if (!parsed.words.every((w) => hay.includes(w))) return false;
+  if (!(parsed.phrases || []).every((p) => hay.includes(p))) return false;
+  if ((parsed.negWords || []).some((w) => w && hay.includes(w.replace(/^#/, '')))) return false;
+  if ((parsed.negPhrases || []).some((p) => p && hay.includes(p))) return false;
+  if (parsed.tags.length) {
+    const tags = (n.tags || []).map((t) => norm(t));
+    if (!parsed.tags.every((t) => tags.some((x) => x === t || x.startsWith(t + '/')))) return false;
+  }
+  if (parsed.notebooks.length) {
+    const nb = state.notebooks.find((x) => x.id === n.notebookId);
+    const nbName = norm(nb ? nb.name : 'caixa de entrada');
+    if (!parsed.notebooks.every((name) => nbName.includes(name))) return false;
+  }
+  for (const has of parsed.has) {
+    const html = n.contentHtml || '';
+    if (has === 'imagem' && !/<img[\s>]/i.test(html)) return false;
+    if (has === 'tarefa' && !n.hasChecklist) return false;
+    if (has === 'link' && !/<a[\s>]/i.test(html)) return false;
+    if (has === 'audio' && !/<audio[\s>]/i.test(html)) return false;
+    if (has === 'anexo' && !/class="attachment"/i.test(html)) return false;
+    if (has === 'senha' && !n.isLocked) return false;
+    if (has === 'favorita' && !n.isFavorite) return false;
+    if (has === 'arquivada' && !n.isArchived) return false;
+  }
+  if (parsed.priority) {
+    const map = { alta: 'high', media: 'medium', baixa: 'low', high: 'high', medium: 'medium', low: 'low' };
+    if (n.priority !== (map[parsed.priority] || parsed.priority)) return false;
+  }
+  const updatedDay = String(n.updatedAt || '').slice(0, 10);
+  if (parsed.before && !(updatedDay < parsed.before)) return false;
+  if (parsed.after && !(updatedDay > parsed.after)) return false;
+  return true;
+}
+
+/* ---------- 9) leitor embutido: imagem, texto e áudio ---------- */
+function mediaKindOf(name, type) {
+  const t = String(type || '');
+  const n = String(name || '').toLowerCase();
+  if (/^image\//.test(t) || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/.test(n)) return 'image';
+  if (/^audio\//.test(t) || /\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/.test(n)) return 'audio';
+  if (/^text\//.test(t) || /\.(txt|md|markdown|json|csv|log|xml)$/.test(n)) return 'text';
+  return null;
+}
+function openMediaPreview6(name, kind, loadBlob) {
+  cleanupPdfPreview();
+  const st = { name: name, blob: null, objectUrl: '', closed: false, pages: [] };
+  pdfPreviewState = st;
+  const wrap = document.createElement('div');
+  wrap.className = 'media-viewer';
+  const status = document.createElement('p');
+  status.className = 'muted';
+  status.textContent = '⏳ Buscando o arquivo…';
+  wrap.appendChild(status);
+  const icons = { image: '🖼️ ', audio: '🎵 ', text: '📄 ' };
+  openModal((icons[kind] || '📎 ') + name, wrap, true);
+  const run = async (retry) => {
+    status.textContent = '⏳ Buscando o arquivo…';
+    wrap.innerHTML = '';
+    wrap.appendChild(status);
+    try {
+      st.blob = await loadBlob(!!retry);
+      if (st.closed) return;
+      wrap.innerHTML = '';
+      if (kind === 'text') {
+        const text = await st.blob.text();
+        const pre = document.createElement('pre');
+        pre.className = 'media-text';
+        pre.textContent = text.length > 500000
+          ? text.slice(0, 500000) + '\n\n… (texto cortado na prévia; baixe para ver inteiro)'
+          : text;
+        wrap.appendChild(pre);
+      } else {
+        st.objectUrl = URL.createObjectURL(st.blob);
+        if (kind === 'image') {
+          const img = document.createElement('img');
+          img.className = 'media-image';
+          img.src = st.objectUrl;
+          img.alt = name;
+          img.title = 'Toque para ampliar/reduzir';
+          img.addEventListener('click', () => img.classList.toggle('zoomed'));
+          wrap.appendChild(img);
+        } else {
+          const audio = document.createElement('audio');
+          audio.className = 'media-audio';
+          audio.controls = true;
+          audio.src = st.objectUrl;
+          wrap.appendChild(audio);
+        }
+      }
+      const dl = document.createElement('button');
+      dl.type = 'button'; dl.className = 'btn-primary btn-block';
+      dl.textContent = '⬇ Baixar ' + name;
+      dl.addEventListener('click', () => downloadFile(name, st.blob, st.blob.type));
+      wrap.appendChild(dl);
+    } catch (e) {
+      if (st.closed) return;
+      wrap.innerHTML = '';
+      const text = document.createElement('p');
+      text.textContent = '⚠️ Não foi possível abrir este arquivo aqui agora. O anexo continua na nota — confira a internet e tente de novo, ou baixe o arquivo.';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button'; retryBtn.className = 'btn-primary btn-block';
+      retryBtn.textContent = '🔄 Reconectar e tentar de novo';
+      retryBtn.addEventListener('click', () => run(true));
+      wrap.append(text, retryBtn);
+    }
+  };
+  run(false);
+}
+const _openEmbeddedAttachment6 = openEmbeddedAttachment;
+openEmbeddedAttachment = function (holder, action) {
+  const kind = mediaKindOf(action.name, action.type);
+  if (!kind) return _openEmbeddedAttachment6(holder, action);
+  let blob;
+  try { blob = dataUrlToBlob(action.href); }
+  catch (e) {
+    toast('⚠️ Este anexo embutido está danificado e não dá para abrir. O restante da nota continua normal.');
+    return;
+  }
+  openMediaPreview6(action.name, kind, async () => blob);
+};
+const _openDriveAttachment6 = openDriveAttachment;
+openDriveAttachment = async function (el) {
+  const ref = driveElementRef(el);
+  const kind = mediaKindOf(ref.name, ref.type);
+  if (!kind) return _openDriveAttachment6(el);
+  const loadBlob = async (retry) => {
+    if (retry) {
+      await getDriveAccessToken();
+      return getDriveBlob(ref.id, { interactive: true, forceNetwork: true });
+    }
+    return getDriveBlob(ref.id, { interactive: true });
+  };
+  openMediaPreview6(ref.name, kind, loadBlob);
+};
+
+/* ---------- 11) backup automático levando os arquivos do Drive ---------- */
+async function uploadCompleteBackupToDrive6(opts) {
+  const o = opts || {};
+  const refs = driveRefsInNotes();
+  const unique = [];
+  refs.forEach((r) => { if (!unique.some((x) => x.id === r.id)) unique.push(r); });
+  if (!unique.length) return { ok: true, included: 0, failed: 0, skipped: true };
+  await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+  const zip = new window.JSZip();
+  const data = backupData();
+  data.complete = true;
+  data.driveFiles = [];
+  let included = 0, failed = 0;
+  for (const ref of unique) {
+    try {
+      const blob = await getDriveBlob(ref.id, { interactive: !o.silent });
+      const path = 'arquivos/' + ref.id + '-' + driveSafeFileName(ref.name, 'arquivo');
+      zip.file(path, blob);
+      data.driveFiles.push({ id: ref.id, name: ref.name, type: ref.type, kind: ref.kind, size: blob.size, path: path, encrypted: false });
+      included++;
+    } catch (e) { failed++; }
+  }
+  data.checksum = backupChecksum(data);
+  zip.file('backup.json', JSON.stringify(data, null, 2));
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const fileName = 'caderno-verde-backup-completo-' + todayIsoLocal() + '.zip';
+  const ref = await tryStoreDriveFile(blob, fileName, 'application/zip', 'backup-complete',
+    o.silent ? '' : 'Guardando backup completo (com arquivos) no seu Drive…');
+  return { ok: !!ref, included: included, failed: failed, skipped: false };
+}
+const _runDriveBackup6 = runDriveBackup;
+runDriveBackup = async function (opts) {
+  const o = opts || {};
+  const ok = await _runDriveBackup6(opts);
+  if (!ok) return ok;
+  /* Backup com senha: os arquivos não entram sem a senha — avisa claro. */
+  if (state.settings.backupEncrypted) {
+    if (!o.silent) toast('🔐 Backup protegido guardado. Atenção: os arquivos do Drive NÃO entraram nesta cópia (backup com senha). Para levar os arquivos, use “Fazer backup completo” nas configurações.', null, null, 14000);
+    return ok;
+  }
+  try {
+    const r = await uploadCompleteBackupToDrive6(o);
+    if (r.skipped) return ok;
+    if (r.ok && !r.failed) {
+      if (!o.silent) toast('📦 Backup completo também guardado no Drive, com ' + r.included + ' arquivo(s) dentro ✓', null, null, 9000);
+    } else {
+      toast('⚠️ O backup das notas foi guardado, mas ' +
+        (r.ok ? r.failed + ' arquivo(s) do Drive não entraram na cópia completa.' : 'a cópia completa com os arquivos do Drive não foi guardada.') +
+        ' Confira a saúde do Drive nas configurações.', null, null, 14000);
+    }
+  } catch (e) {
+    toast('⚠️ O backup das notas foi guardado, mas a cópia completa com os arquivos do Drive falhou agora. Tente de novo nas configurações.', null, null, 14000);
+  }
+  return ok;
+};
+
+/* ---------- 6) arrastar com o dedo (alça) + init da rodada ---------- */
+function initTouchDrag6() {
+  const list = $('#note-list');
+  if (!list || list.dataset.touchDrag6) return;
+  list.dataset.touchDrag6 = '1';
+  let drag = null;
+  let suppressClick = false;
+  list.addEventListener('click', (e) => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  list.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest ? e.target.closest('.grip') : null;
+    if (!grip) return;
+    const li = grip.closest('li[data-note-id]');
+    if (!li) return;
+    e.preventDefault();
+    drag = { id: li.dataset.noteId, li: li, pointerId: e.pointerId, targetId: null, clone: null, started: false, y: e.clientY };
+    try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  list.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!drag.started && Math.abs(e.clientY - drag.y) < 6) return;
+    if (!drag.started) {
+      drag.started = true;
+      drag.li.classList.add('dragging');
+      const rect = drag.li.getBoundingClientRect();
+      const clone = drag.li.cloneNode(true);
+      clone.className = drag.li.className + ' touch-drag-clone';
+      clone.style.width = rect.width + 'px';
+      clone.style.left = rect.left + 'px';
+      clone.style.top = rect.top + 'px';
+      document.body.appendChild(clone);
+      drag.clone = clone;
+      drag.offsetY = e.clientY - rect.top;
+    }
+    e.preventDefault();
+    if (drag.clone) drag.clone.style.top = (e.clientY - drag.offsetY) + 'px';
+    const listRect = list.getBoundingClientRect();
+    if (e.clientY < listRect.top + 56) list.scrollTop -= 14;
+    else if (e.clientY > listRect.bottom - 56) list.scrollTop += 14;
+    if (drag.clone) drag.clone.style.display = 'none';
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    if (drag.clone) drag.clone.style.display = '';
+    const targetLi = under && under.closest ? under.closest('#note-list li[data-note-id]') : null;
+    $$('#note-list li.drag-over').forEach((x) => x.classList.remove('drag-over'));
+    drag.targetId = null;
+    if (targetLi && targetLi.dataset.noteId !== drag.id) {
+      targetLi.classList.add('drag-over');
+      drag.targetId = targetLi.dataset.noteId;
+    }
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const d = drag;
+    drag = null;
+    if (d.clone) d.clone.remove();
+    d.li.classList.remove('dragging');
+    $$('#note-list li.drag-over').forEach((x) => x.classList.remove('drag-over'));
+    if (d.started) {
+      suppressClick = true;
+      if (d.targetId) reorderNotes(d.id, d.targetId);
+    }
+  };
+  list.addEventListener('pointerup', end);
+  list.addEventListener('pointercancel', end);
+}
+function initRound6() {
+  /* 10) trava automática ligada de fábrica: quem já usava com ela
+   * desligada passa a ter 5 minutos uma única vez; desligar depois
+   * nas configurações é respeitado (a marca fica salva). */
+  if (!prefs.autoLockDefaultV2) {
+    prefs.autoLockDefaultV2 = true;
+    if (!prefs.autoLockMin) prefs.autoLockMin = 5;
+    savePrefs();
+  }
+  applyPrefs();
+  const syncBtn = $('#btn-sync-now');
+  if (syncBtn) syncBtn.addEventListener('click', syncNow6);
+  const prefBtn = $('#btn-preferences');
+  if (prefBtn) prefBtn.addEventListener('click', openSettingsModal);
+  const ed = $('#note-editor');
+  if (ed) ed.addEventListener('input', updateEditStateBadge);
+  const title = $('#note-title');
+  if (title) title.addEventListener('input', updateEditStateBadge);
+  initTouchDrag6();
+  updateSyncStatus();
+  updateEditStateBadge();
+}
+document.addEventListener('DOMContentLoaded', initRound6);
