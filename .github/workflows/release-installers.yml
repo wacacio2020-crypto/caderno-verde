@@ -1,0 +1,88 @@
+name: Gerar APK e instalador do Windows
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: windows
+    runs-on: windows-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package.json
+
+      - name: Instalar dependências
+        working-directory: desktop
+        run: npm install
+
+      - name: Gerar instalador EXE
+        working-directory: desktop
+        run: npm run dist
+
+      - name: Anexar EXE à Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: desktop/instaladores/Caderno-Verde-Setup-*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package.json
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar dependências do Capacitor
+        working-directory: mobile
+        run: npm install
+
+      - name: Criar projeto Android
+        working-directory: mobile
+        run: npx cap add android
+
+      - name: Sincronizar aplicativo
+        working-directory: mobile
+        run: npx cap sync android
+
+      - name: Gerar APK instalável
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug
+
+      - name: Preparar arquivo APK
+        run: cp mobile/android/app/build/outputs/apk/debug/app-debug.apk Caderno-Verde.apk
+
+      - name: Anexar APK à Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Caderno-Verde.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
