@@ -3,7 +3,6 @@ name: Gerar APK e instalador do Windows
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,8 +19,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: desktop/package.json
 
       - name: Instalar dependências
         working-directory: desktop
@@ -49,8 +46,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: mobile/package.json
 
       - name: Configurar Java
         uses: actions/setup-java@v4
