@@ -1918,3 +1918,373 @@ mark, ::highlight(cv-find) { background: var(--accent-soft); color: var(--text);
   .list-head-actions { flex-wrap: wrap; }
   .btn-sync-now { flex: none; padding: 8px 12px; white-space: nowrap; }
 }
+
+/* =====================================================================
+ * Rodada 2026-12-16-2 — organização visual aprovada na prévia.
+ * Lateral curta com rodapé fixo, lista compacta no celular, editor
+ * sem estourar a largura e formatação essencial + Inserir/Mais.
+ * Nenhuma função removida; as barras de rolagem não foram mexidas.
+ * ===================================================================== */
+
+/* ---- Lateral: área que rola + conta/Sincronizar/Bloquear fixos no pé ---- */
+.sidebar {
+  padding: 0; gap: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.sidebar-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: calc(14px + env(safe-area-inset-top)) 14px 12px;
+}
+.sidebar-brand { min-height: 42px; gap: 8px; }
+.brand-icon { font-size: 24px; flex: none; }
+.brand-name {
+  flex: 1 1 auto; min-width: 0; font-size: 19px;
+  overflow: visible; text-overflow: clip; white-space: nowrap;
+}
+.sidebar-top-actions { margin-left: auto; flex: none; }
+.new-note-split .btn-new, .btn-new-menu { min-height: 46px; }
+.sidebar-quick-actions { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.sidebar-quick-actions .btn-ghost {
+  min-height: 40px; padding: 6px 3px; font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.nav { gap: 1px; }
+.nav-group-heading { margin: 8px 0 2px; padding: 0 10px; min-height: 24px; }
+.nav-item { min-height: 38px; padding: 6px 10px; font-size: 14.5px; }
+.nav-item .count.hidden, .notebook-list .count.hidden, .list-count.hidden { display: none !important; }
+.sidebar-section { padding-top: 8px; }
+.sidebar-heading { min-height: 28px; margin-bottom: 5px; }
+.notebook-list li > button:first-child { min-height: 38px; padding: 6px 8px; font-size: 14.5px; }
+.notebook-list .nb-actions button { width: 36px; height: 36px; }
+.tag-chip { min-height: 32px; }
+
+/* Ações da nota logo depois das Principais, em duas colunas compactas */
+.note-actions-section { border-top: none; padding-top: 2px; }
+.note-actions { grid-template-columns: 1fr 1fr; gap: 6px; }
+.note-actions > button, .note-actions .export-trigger {
+  min-height: 40px; padding: 7px 10px; font-size: 13.5px;
+  justify-content: flex-start; white-space: nowrap;
+}
+.note-actions #btn-read-mode { grid-column: auto; justify-content: flex-start; font-size: 13.5px; }
+.note-actions .menu-wrap { grid-column: auto; width: auto; }
+.note-actions .export-trigger { justify-content: space-between; }
+.note-actions .export-label { display: inline; }
+.note-actions .export-trigger::before { content: none; }
+.note-actions .icon-btn.icon-danger {
+  color: color-mix(in srgb, var(--danger) 55%, var(--sidebar-text));
+}
+.note-actions .icon-btn.icon-danger:hover {
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+}
+.organize-heading { margin-top: 4px; }
+
+/* Ferramentas raras recolhidas */
+.more-tools {
+  border: 1px solid var(--sidebar-2); border-radius: 10px;
+  background: color-mix(in srgb, var(--sidebar-2) 45%, transparent);
+}
+.more-tools > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 42px; padding: 8px 11px; cursor: pointer; list-style: none;
+  font-size: 14px; font-weight: 700; color: var(--sidebar-text);
+}
+.more-tools > summary::-webkit-details-marker { display: none; }
+.more-tools-arrow { color: var(--sidebar-dim); transition: transform .15s ease; }
+.more-tools[open ] .more-tools-arrow { transform: rotate(90deg); }
+.more-tools-body {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 2px 8px 10px;
+}
+.more-tools-nav .nav-item { min-height: 38px; }
+.more-tools .sidebar-section { border-top: 1px solid var(--sidebar-2); }
+.more-tools .sidebar-tools { grid-template-columns: 1fr 1fr; gap: 6px; }
+.more-tools .sidebar-tools .btn-ghost {
+  min-height: 40px; font-size: 13px; padding: 7px 8px;
+  white-space: normal; line-height: 1.25;
+}
+
+/* Rodapé fixo da lateral */
+.sidebar-footer {
+  flex: none; margin-top: 0; gap: 8px;
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--sidebar-2);
+  background: var(--sidebar);
+}
+.user-chip { min-height: 0; padding: 7px 9px; gap: 8px; }
+.user-photo { width: 34px; height: 34px; flex: none; }
+.user-chip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.user-name { font-weight: 700; line-height: 1.25; }
+.user-chip .sync-status {
+  padding: 0; font-size: 12px; line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.btn-logout { flex: none; min-height: 34px; padding: 4px 8px; font-size: 12px; }
+.sidebar-footer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sidebar-footer-actions .btn-ghost {
+  min-height: 42px; padding: 8px 6px; font-weight: 700; font-size: 14px;
+  color: var(--sidebar-text); border-color: var(--sidebar-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sidebar-footer-actions #btn-google-sync {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+.sidebar-footer-actions #btn-google-sync:hover { background: var(--accent-dark); }
+.sidebar-footer-actions #btn-lock-now { background: var(--sidebar-2); }
+.sidebar-status-line {
+  display: flex; align-items: center; gap: 8px; min-height: 18px;
+  font-size: 12px; color: var(--sidebar-dim);
+}
+.sidebar-status-line .notes-total {
+  margin: 0; padding: 0; background: none; color: var(--sidebar-dim);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.sidebar-status-line .net-status {
+  padding: 0; font-size: 12px; margin-left: auto; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---- Lista: menu ⋯, sem +Nova duplicado no computador, cartões compactos ---- */
+@media (min-width: 901px) {
+  .list-new-note { display: none; }
+  .mobile-sync-row { display: none; }
+}
+.list-head-actions .icon-btn { border-color: var(--border); background: var(--surface-2); }
+#btn-select-mode.active, #btn-reorder.active {
+  background: var(--accent-soft); color: var(--accent-dark); font-weight: 700;
+}
+.filter-chips {
+  flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+  padding-bottom: 8px; overscroll-behavior-x: contain;
+}
+.filter-chip { flex: none; white-space: nowrap; }
+.list-controls { padding-bottom: 8px; }
+.sort-control select { min-height: 38px; }
+.note-list { gap: 7px; padding: 0 12px 14px; }
+.note-list li { padding: 10px 12px; gap: 8px; }
+.note-list li:has(> .note-item-flags) { padding-right: 82px; }
+.note-item-title { font-size: 15.5px; line-height: 1.3; }
+.note-item-snippet {
+  font-size: 13.5px; line-height: 1.4; white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.note-item-meta { margin-top: 3px; line-height: 1.35; }
+.note-item-flags {
+  top: 7px; right: 7px; width: auto;
+  flex-direction: row; align-items: center; gap: 1px;
+  font-size: 13px;
+}
+.card-btn { width: 34px; height: 34px; min-width: 34px; min-height: 34px; font-size: 15px; }
+.drag-handle { flex-direction: row; align-items: center; }
+.drag-handle .grip { min-width: 32px; min-height: 40px; padding: 8px 5px; }
+.move-btns { flex-direction: column; }
+.move-btn { width: 34px; height: 34px; min-width: 34px; min-height: 34px; }
+
+/* ---- Formatação: essencial à vista, resto em Inserir ▾ / Mais ▾ ---- */
+.toolbar {
+  display: flex; align-items: center; gap: 4px;
+  overflow: visible; padding: 5px 6px;
+}
+.toolbar-essential {
+  display: flex; align-items: center; gap: 2px;
+  flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+}
+.toolbar-essential > button {
+  min-width: 38px; height: 40px; min-height: 40px; flex: none;
+  padding: 0 7px; font-size: 14.5px; white-space: nowrap;
+}
+.toolbar .tb-sep { margin: 0 3px; }
+.toolbar-menu-wrap { flex: none; }
+.toolbar-menu-btn {
+  min-height: 40px; padding: 7px 11px; white-space: nowrap;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 14px; font-weight: 700;
+}
+.toolbar-menu-btn:hover, .toolbar-menu-btn[aria-expanded="true"] {
+  background: var(--accent-soft); color: var(--accent-dark); border-color: var(--accent);
+}
+.toolbar .dropdown-menu { z-index: 95; }
+.toolbar .dropdown-item { min-height: 42px; }
+.dropdown-color-row { display: flex; align-items: center; gap: 6px; }
+.dropdown-color-row .dropdown-item { flex: 1; }
+.dropdown-color-row input[type="color"] {
+  width: 38px; height: 38px; min-width: 38px; flex: none;
+  padding: 0; border: 1px solid var(--border); border-radius: 8px;
+  background: none; cursor: pointer;
+}
+.tb-mobile-only { display: none !important; }
+span.tb-mobile-only { display: none !important; }
+body.compact-toolbar .toolbar-essential > button {
+  min-width: 34px; height: 36px; min-height: 36px; font-size: 13px;
+}
+body.compact-toolbar .toolbar-menu-btn { min-height: 36px; padding: 5px 9px; font-size: 13px; }
+
+/* Etiquetas: rótulo só aparece na organização do celular */
+.tag-editor-label { display: none; }
+
+/* ---- Celular ---- */
+@media (max-width: 900px) {
+  .sidebar { height: 100dvh; }
+  .list-header { padding: 10px 12px 6px 62px; gap: 7px; }
+  .list-head-row { min-height: 42px; flex-wrap: nowrap; }
+  .list-head-row h2 { font-size: 20px; }
+  .list-count { font-size: 12px; padding: 2px 8px; }
+  .list-head-actions { flex-wrap: nowrap; flex: none; }
+  .list-new-note { min-height: 40px; padding: 7px 10px; }
+  .mobile-sync-row {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 44px; padding: 4px 4px 4px 12px;
+    border: 1px solid var(--border); border-radius: 11px;
+    background: var(--surface-2);
+  }
+  .mobile-sync-status {
+    display: block; flex: 1; min-width: 0; padding: 0; min-height: 0;
+    font-size: 13px; line-height: 1.3;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .btn-sync-now {
+    display: inline-flex; align-items: center; flex: none;
+    min-height: 38px; padding: 7px 13px; font-weight: 700;
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+  }
+  .search-box input { min-height: 42px; }
+  .filter-chips { padding: 2px 12px 7px; }
+  .filter-chip { min-height: 38px; }
+  .list-controls { padding: 0 12px 8px; }
+  .sort-control select { min-height: 38px; }
+
+  /* Editor: topo numa linha só, sem o ☰ flutuante por cima */
+  body[data-mobile-panel="editor"] .btn-menu { display: none; }
+  .editor-pane {
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-left: 14px; padding-right: 14px;
+  }
+  .editor-top { flex-wrap: nowrap; gap: 6px; padding-bottom: 7px; }
+  .editor-top-left { flex: 1 1 auto; min-width: 0; gap: 5px; }
+  #btn-back { width: 38px; height: 38px; min-width: 38px; min-height: 38px; flex: none; }
+  .note-notebook-label { flex: none; }
+  #note-notebook {
+    flex: 1 1 auto; min-width: 0; max-width: none;
+    min-height: 38px; font-size: 14px; padding: 6px 7px;
+  }
+  .save-status { font-size: 12.5px; flex: none; }
+  .edit-state-badge { font-size: 11.5px; padding: 2px 8px; flex: none; }
+  .editor-top-tools { flex: none; width: auto; margin-left: 0; }
+  #btn-editor-more { width: 38px; height: 38px; min-width: 38px; min-height: 38px; }
+  #note-title { font-size: 27px; line-height: 1.2; padding: 10px 0 4px; }
+
+  /* Prioridade e Vencimento lado a lado; Etiquetas embaixo, largura toda */
+  .editor-meta { gap: 10px; margin: 4px 0 8px; }
+  .editor-meta-main {
+    order: 1; width: 100%; margin-left: 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+    align-items: end;
+  }
+  .editor-meta-main label {
+    flex-direction: column; align-items: stretch; gap: 4px;
+    min-width: 0; font-size: 13px; font-weight: 600; color: var(--dim);
+  }
+  .editor-meta-main select, .editor-meta-main input {
+    width: 100%; min-width: 0; min-height: 42px;
+    padding: 7px 9px; font-size: 15px;
+  }
+  .editor-meta-main .reminder-badge { grid-column: 1 / -1; }
+  .editor-meta .tag-editor {
+    order: 2; flex: 1 1 100%; width: 100%;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  }
+  .tag-editor-label {
+    display: block; flex: 1 1 100%;
+    font-size: 13px; font-weight: 600; color: var(--dim);
+  }
+  .editor-meta .tag-editor input {
+    flex: 1 1 160px; min-width: 0; width: auto; min-height: 40px;
+  }
+}
+@media (max-width: 520px) {
+  .tb-desktop-essential { display: none !important; }
+  .tb-mobile-only { display: flex !important; }
+  span.tb-mobile-only { display: block !important; }
+  .toolbar { gap: 3px; padding: 4px; }
+  .toolbar-essential > button {
+    min-width: 36px; height: 40px; min-height: 40px; padding: 0 5px;
+  }
+  .toolbar .tb-label { display: none; }
+  .toolbar-menu-btn { min-height: 40px; padding: 7px 8px; font-size: 13.5px; }
+  .edit-state-badge { display: none; }
+}
+@media (max-width: 900px) {
+  /* Teclado aberto: Inserir/Mais abrem para cima, sem ficar atrás do teclado */
+  body.kb-open .toolbar .dropdown-menu {
+    top: auto; bottom: calc(100% + 6px);
+    max-height: min(52vh, 420px);
+  }
+}
+@media print {
+  .toolbar, .mobile-sync-row { display: none !important; }
+}
+
+/* Ajustes finos da prévia depois de olhar as capturas reais */
+.sidebar-scroll { overflow-x: hidden; }
+.sidebar-quick-actions { grid-template-columns: .82fr 1.02fr 1.16fr; }
+.sidebar-quick-actions .btn-ghost { font-size: 12.5px; padding: 6px 2px; }
+.notebook-list li > button[data-nb] {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  text-align: left; background: none; border: none;
+  color: var(--sidebar-text); padding: 6px 8px; border-radius: 8px;
+  font-size: 14.5px; min-height: 38px;
+}
+.notebook-list li > button[data-nb]:hover,
+.notebook-list li > button[data-nb].active { background: var(--sidebar-2); }
+.notebook-list .nb-name { flex: 1; min-width: 0; }
+.sidebar-footer-actions { grid-template-columns: 1.28fr .72fr; }
+.sidebar-footer-actions .btn-ghost { font-size: 13.5px; }
+.more-tools .sidebar-status-line { padding: 0 2px; }
+.list-sort-item.active { background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; }
+
+/* Essencial sempre à vista: encolhe em vez de rolar para trás dos menus */
+.toolbar-essential { overflow: hidden; }
+.toolbar-essential > button {
+  flex: 1 1 auto; min-width: 0; padding: 0 4px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.toolbar-essential > .tb-attach-btn { flex-grow: 1.7; }
+.toolbar-essential > button[data-cmd="insertUnorderedList"],
+.toolbar-essential > button[data-cmd="insertOrderedList"],
+.toolbar-essential > button[data-cmd="checklist"] { flex-grow: 1.45; }
+.toolbar-wrap .tb-scroll-btn { display: none !important; }
+.toolbar { min-height: 52px; }
+
+@media (max-width: 900px) {
+  .list-header { gap: 6px; padding-top: 8px; }
+  .list-head-row { min-height: 40px; }
+  .mobile-sync-row { min-height: 44px; }
+  .search-box input { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+  .filter-chips { padding-top: 1px; padding-bottom: 6px; }
+  .filter-chip { min-height: 36px; }
+  /* Ordenar mora no menu ⋯ da lista no celular: primeira nota mais cedo */
+  .list-controls { display: none; }
+  .list-progress { padding: 0 12px 6px; font-size: 12.5px; }
+  .list-progress .task-progress { margin-top: 2px; height: 5px; }
+  .note-list li.list-section {
+    padding: 4px 4px 2px; font-size: 12.5px;
+  }
+  .toolbar { min-height: 50px; }
+  .toolbar-essential > button { min-height: 40px; height: 40px; font-size: 14px; }
+  .toolbar-menu-btn { padding: 7px 7px; font-size: 13px; }
+}
+
+.sidebar-quick-actions { grid-template-columns: .72fr 1.08fr 1.2fr; }
+.sidebar-quick-actions .btn-ghost { font-size: 12px; }
+.sidebar-footer-actions { grid-template-columns: 1.18fr .82fr; }
+.sidebar-footer-actions .btn-ghost { font-size: 13px; }
+.note-actions .icon-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 32%, var(--sidebar));
+  border-color: var(--accent); color: var(--sidebar-text);
+}
+@media (min-width: 901px) {
+  .filter-chips { flex-wrap: wrap; overflow-x: visible; }
+}

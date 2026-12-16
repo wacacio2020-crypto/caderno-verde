@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-16-1';
+const APP_VERSION = '2026-12-16-2';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -948,10 +948,10 @@ function updateGoogleSyncButton() {
   const btn = $('#btn-google-sync');
   if (!btn) return;
   if (state.mode === 'cloud' && state.user && state.user.email) {
-    btn.textContent = '☁️ Sincronização ligada (' + state.user.email + ')';
-    btn.title = 'Reconectar a conta Google da sincronização';
+    btn.textContent = '☁ Sincronizar';
+    btn.title = 'Sincronizar agora (' + state.user.email + ')';
   } else {
-    btn.textContent = '☁️ Conectar Google para sincronizar';
+    btn.textContent = '☁ Conectar Google';
     btn.title = 'Conectar a conta Google só para sincronizar na nuvem';
   }
   btn.disabled = !FIREBASE_READY;
@@ -1516,6 +1516,7 @@ function renderAll() {
     let c = b.querySelector('.count');
     if (!c) { c = document.createElement('span'); c.className = 'count'; b.appendChild(c); }
     c.textContent = count;
+    c.classList.toggle('hidden', !count);
   });
   const isKanban = state.view === 'kanban';
   const isHome = state.view === 'home' && !state.openNoteId;
@@ -1571,7 +1572,7 @@ function renderSidebar() {
       '<span class="nb-icon">' + esc(nb.icon || '📗') + '</span>' +
       '<span class="dot" style="background:' + esc(nb.color) + '"></span>' +
       '<span class="nb-name">' + esc(nb.name) + '</span>' + (nb.isPinned ? '<span title="Fixado">📌</span>' : '') +
-      '<span class="count">' + notebookCount(nb) + '</span></button>' +
+      (notebookCount(nb) ? '<span class="count">' + notebookCount(nb) + '</span>' : '') + '</button>' +
       '<span class="nb-actions"><button type="button" data-config="' + nb.id + '" title="Configurar caderno">⚙️</button></span>';
     li.querySelector('[data-nb]').addEventListener('click', () => {
       state.view = 'notebook'; state.viewNotebookId = nb.id; state.viewTag = null; state.openNoteId = null; renderAll();
@@ -1925,7 +1926,8 @@ function renderList() {
   const listCount = $('#list-count');
   if (listCount) {
     listCount.textContent = list.length + ' ' + (list.length === 1 ? 'nota' : 'notas');
-    listCount.title = canReorderList() ? 'Arraste as notas pela alça ⋮⋮ na lateral para mudar a ordem' : '';
+    listCount.classList.toggle('hidden', !list.length);
+    listCount.title = (canReorderList() && state.sort === 'manual') ? 'Arraste as notas pela alça ⋮⋮ na lateral para mudar a ordem' : '';
   }
   $('#list-empty').classList.toggle('hidden', list.length > 0);
   renderChips();
@@ -1945,11 +1947,12 @@ function renderList() {
   const ul = $('#note-list'); ul.innerHTML = '';
   ul.classList.toggle('grid-mode', prefs.listMode === 'grid');
   ul.classList.toggle('compact-mode', prefs.listMode === 'compact');
-  const reorder = canReorderList();
+  const reorder = canReorderList() && state.sort === 'manual';
   const reorderBtn = $('#btn-reorder');
   if (reorderBtn) {
     reorderBtn.classList.toggle('active', state.sort === 'manual');
-    reorderBtn.title = reorder
+    reorderBtn.textContent = state.sort === 'manual' ? '⇅ Reordenando — tocar para sair' : '⇅ Reordenar';
+    reorderBtn.title = canReorderList()
       ? 'Reordenar arrastando as notas pela alça ⋮⋮ (ou pelas setinhas ▲▼)'
       : 'Para reordenar, limpe a busca/filtros e saia da lixeira e das arquivadas';
   }
@@ -3169,7 +3172,7 @@ async function toggleAudioRecording(btn) {
   if (mediaRecorder && mediaRecorder.state === 'recording') {
     if (audioRecognition) { try { audioRecognition.stop(); } catch (e) {} }
     mediaRecorder.stop();
-    btn.classList.remove('recording'); btn.textContent = '🎙️'; btn.title = 'Gravar áudio'; btn.setAttribute('aria-label', 'Gravar áudio');
+    btn.classList.remove('recording'); btn.textContent = '🎙️ Gravar áudio'; btn.title = 'Gravar áudio'; btn.setAttribute('aria-label', 'Gravar áudio');
     return;
   }
   try {
@@ -3228,7 +3231,7 @@ async function toggleAudioRecording(btn) {
       } catch (e) { audioRecognition = null; }
     }
     mediaRecorder.start();
-    btn.classList.add('recording'); btn.textContent = '⏹️'; btn.title = 'Parar gravação'; btn.setAttribute('aria-label', 'Parar gravação');
+    btn.classList.add('recording'); btn.textContent = '⏹️ Parar gravação'; btn.title = 'Parar gravação'; btn.setAttribute('aria-label', 'Parar gravação');
     toast(audioRecognition ? 'Gravando áudio e escrevendo o texto junto… toque de novo para parar.' : 'Gravando áudio… (este navegador não transcreve; vai só o áudio). Toque de novo para parar.');
   } catch (e) {
     toast('Não foi possível acessar o microfone. Verifique a permissão do navegador.');
@@ -13633,7 +13636,7 @@ function toolbarScrollState(scrollLeft, clientWidth, scrollWidth) {
 }
 function initToolbarScroll() {
   const wrap = document.querySelector('.toolbar-wrap');
-  const bar = wrap && wrap.querySelector('.toolbar');
+  const bar = wrap && (wrap.querySelector('.toolbar-essential') || wrap.querySelector('.toolbar'));
   if (!wrap || !bar) return;
   const btnLeft = wrap.querySelector('.tb-scroll-left');
   const btnRight = wrap.querySelector('.tb-scroll-right');
@@ -14272,3 +14275,52 @@ function initRound6() {
   updateEditStateBadge();
 }
 document.addEventListener('DOMContentLoaded', initRound6);
+
+
+/* =====================================================================
+ * Rodada 2026-12-16-2 — organização visual aprovada na prévia.
+ * ===================================================================== */
+function initRound7() {
+  const models = $('#btn-models-quick');
+  if (models) models.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menuBtn = $('#btn-new-note-menu');
+    if (menuBtn) menuBtn.click();
+  });
+  /* No pé da lateral, já conectado o botão sincroniza de verdade;
+   * desconectado, ele continua sendo o "Conectar Google" de sempre. */
+  const googleBtn = $('#btn-google-sync');
+  if (googleBtn) googleBtn.addEventListener('click', (e) => {
+    if (state.mode === 'cloud' && state.user && state.user.email) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      syncNow6();
+    }
+  }, true);
+  /* Vista rara aberta pelo menu: "Mais ferramentas" abre junto para
+   * a pessoa ver onde está; fechar na mão continua respeitado. */
+  const more = $('#more-tools');
+  if (more) {
+    $$('.more-tools-nav .nav-item').forEach((b) => b.addEventListener('click', () => { more.open = true; }));
+  }
+}
+document.addEventListener('DOMContentLoaded', initRound7);
+
+/* Ordenar pelo menu da lista (no celular a fileira de controles some;
+ * no computador o seletor continua onde estava). */
+function initListSortMenu7() {
+  const items = $$('.list-sort-item');
+  const mark = () => items.forEach((b) => b.classList.toggle('active', b.dataset.sort === state.sort));
+  items.forEach((b) => b.addEventListener('click', () => {
+    const sel = $('#sort-select');
+    if (sel) { sel.value = b.dataset.sort; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    mark();
+  }));
+  const sel = $('#sort-select');
+  if (sel) sel.addEventListener('change', mark);
+  const menuBtn = $('#btn-list-menu');
+  if (menuBtn) menuBtn.addEventListener('click', mark);
+  mark();
+}
+document.addEventListener('DOMContentLoaded', initListSortMenu7);
