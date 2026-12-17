@@ -2296,3 +2296,11 @@ body.compact-toolbar .toolbar-menu-btn { min-height: 36px; padding: 5px 9px; fon
   position: fixed; right: auto; z-index: 160;
 }
 .toolbar .dropdown-menu { z-index: 160; }
+
+/* Ponte entre cadernos (Fase 1): painel simples, cores do tema. */
+.ponte-panel { display: flex; flex-direction: column; gap: 10px; }
+.ponte-panel .btn-primary, .ponte-panel .btn-ghost { width: 100%; text-align: center; }
+.ponte-panel .btn-primary:disabled { opacity: .55; cursor: not-allowed; }
+.ponte-status { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); }
+.ponte-steps p { margin: 4px 0; }
+.ponte-report { margin: 0; }
