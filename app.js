@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-17-1';
+const APP_VERSION = '2026-12-17-3';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -4014,7 +4014,7 @@ function sanitizeStyle(styleText) {
     'font-weight': /^(bold|bolder|normal|[1-9]00)$/i,
     'font-style': /^(italic|normal)$/i,
     'text-decoration': /^(underline|line-through|none)( (underline|line-through))*$/i,
-    'font-size': /^[\d.]+(px|em|rem|%)$/i
+    'font-size': /^[\d.]+(px|pt|em|rem|%)$/i
   };
   const kept = [];
   String(styleText || '').split(';').forEach((decl) => {
@@ -15001,7 +15001,7 @@ async function ponteOnRemoteNotes(docs) {
         ponteSaveStore();
         continue;
       }
-      if (built.draft.contentHash !== entry.baseHash && doc.rev !== entry.baseRev) {
+      if (built.draft.contentHash !== entry.baseHash && built.draft.contentHash !== entry.localHash && doc.rev !== entry.baseRev) {
         ponteScheduleSync('conflito');
         continue;
       }
@@ -15088,7 +15088,7 @@ async function ponteOnRemoteTombstones(docs) {
     const entry = ponteStore.map[localId] || {};
     if (!ponteNoteSkipReason(local)) {
       const built = await ponteBuildDraft(local);
-      if (built.draft.contentHash !== entry.baseHash && built.draft.contentHash !== doc.lastHash) {
+      if (built.draft.contentHash !== entry.baseHash && built.draft.contentHash !== entry.localHash && built.draft.contentHash !== doc.lastHash) {
         // Editou aqui sem saber da exclusão: o envio preserva o texto
         // como cópia de conflito e só então a nota sai daqui.
         ponteScheduleSync('lapide');
