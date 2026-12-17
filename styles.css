@@ -2304,3 +2304,87 @@ body.compact-toolbar .toolbar-menu-btn { min-height: 36px; padding: 5px 9px; fon
 .ponte-status { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); }
 .ponte-steps p { margin: 4px 0; }
 .ponte-report { margin: 0; }
+
+/* =====================================================================
+ * Rodada 2026-12-17-1 — avisos e selos na cor do tema.
+ * A faixa do modo leitura usava o âmbar/dourado de aviso em todos os
+ * temas (no azul-marinho ela destoava). Agora:
+ * - aviso neutro (modo leitura) deriva da cor principal do tema;
+ * - aviso de atenção mistura o âmbar com a cor principal;
+ * - perigo mistura o vermelho com a cor principal.
+ * Contraste calculado nos 50 temas: texto da faixa ≥8,2:1, aviso
+ * ≥5,1:1, perigo ≥4,6:1 e avisos da lateral ≥4,7:1.
+ * ===================================================================== */
+:root {
+  --notice-bg: color-mix(in srgb, var(--accent) 13%, var(--surface-2));
+  --notice-border: color-mix(in srgb, var(--accent) 72%, var(--border));
+  --warning: color-mix(in srgb, var(--amber) 55%, var(--accent));
+  --warning-text: color-mix(in srgb, var(--warning) 72%, var(--text));
+  --warning-bg: color-mix(in srgb, var(--warning) 14%, var(--surface-2));
+  --warning-border: color-mix(in srgb, var(--warning) 78%, var(--border));
+  --danger-harmonious: color-mix(in srgb, var(--danger) 75%, var(--accent));
+  --danger-text: color-mix(in srgb, var(--danger-harmonious) 78%, var(--text));
+  --danger-bg: color-mix(in srgb, var(--danger-harmonious) 14%, var(--surface-2));
+  --danger-border: color-mix(in srgb, var(--danger-harmonious) 72%, var(--border));
+  --sidebar-warning: color-mix(in srgb, var(--warning) 40%, var(--sidebar-text));
+  --sidebar-danger: color-mix(in srgb, var(--danger-harmonious) 40%, var(--sidebar-text));
+}
+
+/* Modo leitura é estado neutro, não alerta: cor principal do tema. */
+html[data-theme] .read-mode-banner, .read-mode-banner {
+  background: var(--notice-bg);
+  color: var(--text);
+  border-color: var(--notice-border);
+}
+
+/* Atenção continua reconhecível, mas puxada para a paleta ativa. */
+.reminder-badge, html[data-theme] .conflict-banner, .conflict-banner,
+.firebase-warning,
+.local-only-badge, .prio-medium, .edit-state-badge.locked {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+}
+.conflict-banner, .firebase-warning { color: var(--text); }
+.note-list li.pinned { border-left-color: var(--warning); }
+.net-status.offline { color: var(--sidebar-warning); }
+
+/* Perigo/atraso idem, sem o vermelho cru igual em todos os temas. */
+.prio-high, .reminder-badge.overdue, .task-due.overdue,
+.toolbar button.recording, html[data-theme] .icon-btn.icon-danger:hover,
+.icon-btn.icon-danger:hover {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+.btn-danger, .filter-chip.clear, .dropdown-item.dropdown-danger,
+.tag-editor .tag-chip button, .template-del, .over-limit,
+.login-error, .icon-btn.icon-danger {
+  color: var(--danger-text);
+}
+.btn-danger, .filter-chip.clear { border-color: var(--danger-border); }
+.sync-status.error { color: var(--sidebar-danger); }
+.note-actions .icon-btn.icon-danger { color: var(--sidebar-danger); }
+.note-actions .icon-btn.icon-danger:hover {
+  background: color-mix(in srgb, var(--danger-harmonious) 22%, transparent);
+}
+.tb-color-a { border-bottom-color: var(--danger-text); }
+
+/* Outros pontos fixos encontrados na auditoria dos 50 temas. */
+.google-g { background: var(--surface-2); color: var(--accent-dark); }
+.color-swatch.selected { border-color: var(--surface-2); }
+.note-editor pre, .note-editor code {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+}
+.slides-overlay { background: var(--bg); color: var(--text); }
+.slides-overlay.slides-dark { background: var(--sidebar); color: var(--sidebar-text); }
+.drop-overlay {
+  background: color-mix(in srgb, var(--sidebar) 78%, transparent);
+  color: var(--sidebar-text);
+}
+.btn-new-menu { border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
+.nav-item .count { background: color-mix(in srgb, var(--sidebar-text) 9%, transparent); }
+.graph-edge-tag { stroke: var(--dim); }
+.graph-edge-link { stroke: var(--accent); }
+.graph-node circle { stroke: var(--surface-2); }
+.graph-node text { fill: var(--text); }

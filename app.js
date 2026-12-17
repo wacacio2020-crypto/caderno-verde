@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-16-4';
+const APP_VERSION = '2026-12-17-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -2295,7 +2295,20 @@ function renderRichBlocks(root) {
   if (mermaidBlocks.length) {
     loadScript('https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js').then(() => {
       try {
-        window.mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
+        const cs = getComputedStyle(document.documentElement);
+        const v = (name) => cs.getPropertyValue(name).trim();
+        window.mermaid.initialize({
+          startOnLoad: false, theme: 'base', securityLevel: 'strict',
+          themeVariables: {
+            primaryColor: v('--surface'), primaryTextColor: v('--text'),
+            primaryBorderColor: v('--accent'), lineColor: v('--dim'),
+            secondaryColor: v('--surface-2'), tertiaryColor: v('--bg'),
+            textColor: v('--text'), mainBkg: v('--surface'),
+            nodeBorder: v('--accent'), clusterBkg: v('--bg'),
+            clusterBorder: v('--border'), titleColor: v('--text'),
+            edgeLabelBackground: v('--surface-2')
+          }
+        });
         mermaidBlocks.forEach((el) => {
           if (el.dataset.rendered) return;
           // Guarda o código original ANTES de desenhar: o desenho (SVG)
@@ -2884,16 +2897,16 @@ function openGraphModal() {
     let svg = '<g transform="translate(' + CX + ' ' + CY + ') scale(' + zoom + ') translate(' + (-CX) + ' ' + (-CY) + ')">';
     Array.from(tagEdges.values()).forEach((e) => {
       const pa = pos.get(e.a), pb = pos.get(e.b);
-      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke="#9aa79e" stroke-width="1" stroke-dasharray="5 4" />';
+      svg += '<line class="graph-edge-tag" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke-width="1" stroke-dasharray="5 4" />';
     });
     Array.from(linkEdges.values()).forEach((e) => {
       const pa = pos.get(e.a), pb = pos.get(e.b);
-      svg += '<line x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke="#00a82d" stroke-width="3" />';
+      svg += '<line class="graph-edge-link" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '" stroke-width="3" />';
     });
     visible.forEach((n) => {
       const p = pos.get(n.id);
       svg += '<g class="graph-node" data-id="' + esc(n.id) + '">' +
-        '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="14" fill="' + esc(nbColor(n)) + '" stroke="#fff" stroke-width="2" />' +
+        '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="14" fill="' + esc(nbColor(n)) + '" stroke-width="2" />' +
         '<text x="' + p.x.toFixed(1) + '" y="' + (p.y + 30).toFixed(1) + '" text-anchor="middle">' + esc((n.title || 'Sem título').slice(0, 20)) + '</text></g>';
     });
     svg += '</g>';
@@ -11343,7 +11356,7 @@ function openNoteBgModal() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'bg-color-swatch' + ((n.bgColor || '') === color ? ' active' : '');
-    b.style.background = color || 'transparent';
+    b.style.background = color ? noteBgCss(color) : 'transparent';
     b.textContent = color ? '' : 'Sem cor';
     b.setAttribute('aria-label', color ? 'Fundo ' + color : 'Sem cor de fundo');
     b.addEventListener('click', () => {
@@ -11359,9 +11372,14 @@ function openNoteBgModal() {
   wrap.appendChild(row);
   openModal('🎨 Cor de fundo da nota', wrap);
 }
+function noteBgCss(color) {
+  /* A cor escolhida entra diluída na superfície do tema: no tema escuro
+   * ela vira um tom escuro da mesma cor, sem apagar o texto claro. */
+  return 'color-mix(in srgb, ' + color + ' 28%, var(--surface-2))';
+}
 function applyNoteBg(color) {
   const ed = $('#note-editor');
-  if (ed) ed.style.background = color || '';
+  if (ed) ed.style.background = color ? noteBgCss(color) : '';
   const pane = $('#editor-pane');
   if (pane) pane.style.setProperty('--note-bg', color || 'transparent');
 }
