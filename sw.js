@@ -11,7 +11,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-17-3';
+const APP_VERSION = '2026-12-18-2';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -19,8 +19,8 @@ const CDN_MAX_ENTRIES = 60; // limite simples do cache de bibliotecas
 const ASSETS = [
   './',
   'index.html',
-  'styles.css?v=2026-12-17-3',
-  'app.js?v=2026-12-17-3',
+  'styles.css?v=2026-12-18-2',
+  'app.js?v=2026-12-18-2',
   'firebase-config.js',
   'manifest.webmanifest',
   'icon.svg',
@@ -132,10 +132,18 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
   event.notification.close();
-  const snoozeMin = event.action === 'snooze10' ? 10 : event.action === 'snooze60' ? 60 : 0;
+  const snoozeMin = event.action === 'snooze10' ? 10 : 0;
+  const snoozeTomorrow = event.action === 'snoozeTomorrow';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       const open = clients.find((c) => c.url.includes('caderno-verde') || c.url.endsWith('/'));
+      if (snoozeTomorrow && data.noteId) {
+        if (open) {
+          open.postMessage({ type: 'cv-snooze-tomorrow', noteId: data.noteId });
+          return open.focus();
+        }
+        return self.clients.openWindow('./index.html?snooze=tomorrow&note=' + encodeURIComponent(data.noteId));
+      }
       if (snoozeMin && data.noteId) {
         if (open) {
           open.postMessage({ type: 'cv-snooze', noteId: data.noteId, minutes: snoozeMin });

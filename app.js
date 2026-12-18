@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-17-3';
+const APP_VERSION = '2026-12-18-2';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -956,8 +956,11 @@ function updateGoogleSyncButton() {
   }
   btn.disabled = !FIREBASE_READY;
   if (!FIREBASE_READY) btn.title = 'A nuvem não está disponível agora';
+  const logout = $('#btn-logout');
+  if (logout) logout.classList.toggle('hidden', !(state.mode === 'cloud' && state.user));
 }
 async function signOut() {
+  if (!(state.mode === 'cloud' && state.user)) return; // sem conta, nada a desconectar
   state.unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   state.unsubscribers = [];
   if (auth) { try { await auth.signOut(); } catch (e) {} }
@@ -1266,10 +1269,20 @@ function normalizeNote(n) {
     isArchived: !!n.isArchived, isLocked: !!n.isLocked,
     hasChecklist: !!n.hasChecklist || String(n.contentHtml || '').includes('checkbox'),
     priority: ['high', 'medium', 'low'].includes(n.priority) ? n.priority : null,
+    // Situação de verdade (A fazer/Fazendo/Feita): aceita os valores dos
+    // outros cadernos e as etiquetas antigas do Kanban.
+    status: ['fazer', 'fazendo', 'feito'].includes(n.status) ? n.status
+      : n.status === 'doing' ? 'fazendo'
+      : ['done', 'concluida', 'concluída', 'completed'].includes(n.status) ? 'feito'
+      : (n.tags || []).includes(KANBAN_TAGS.done) ? 'feito'
+      : (n.tags || []).includes(KANBAN_TAGS.doing) ? 'fazendo' : 'fazer',
     dueDate: n.dueDate || null,
     recurrence: ['weekly', 'monthly'].includes(n.recurrence) ? n.recurrence : null,
     wordGoal: typeof n.wordGoal === 'number' && n.wordGoal > 0 ? n.wordGoal : null,
-    reminderAt: n.reminderAt || null, trashedAt: n.trashedAt || null,
+    reminderAt: n.reminderAt || null,
+    reminderRepeat: ['daily', 'weekdays', 'weekly', 'monthly'].includes(n.reminderRepeat) ? n.reminderRepeat : null,
+    reminderEarlyMin: [10, 30, 60, 1440].includes(Number(n.reminderEarlyMin)) ? Number(n.reminderEarlyMin) : 0,
+    trashedAt: n.trashedAt || null,
     bgColor: /^#[0-9a-f]{6}$/i.test(n.bgColor || '') ? n.bgColor : '',
     localOnly: !!n.localOnly, syncError: n.syncError || '',
     createdAt: n.createdAt || nowIso(), updatedAt: n.updatedAt || nowIso()
@@ -1399,10 +1412,9 @@ function highlightTerms(text) {
   return out;
 }
 function kanbanStatus(n) {
-  if ((n.tags || []).includes(KANBAN_TAGS.done)) return 'done';
-  if ((n.tags || []).includes(KANBAN_TAGS.doing)) return 'doing';
-  if ((n.tags || []).includes(KANBAN_TAGS.todo)) return 'todo';
-  return null;
+  if (n.status === 'feito') return 'done';
+  if (n.status === 'fazendo') return 'doing';
+  return 'todo';
 }
 const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
 /* Caderno + subcadernos dele (um nível de aninhamento). */
@@ -2053,8 +2065,7 @@ function renderKanban() {
        { key: 'none', label: 'Sem prioridade', test: (n) => !n.priority }]
     : [{ key: 'todo', label: '📝 A fazer', test: (n) => kanbanStatus(n) === 'todo' },
        { key: 'doing', label: '🔨 Fazendo', test: (n) => kanbanStatus(n) === 'doing' },
-       { key: 'done', label: '✅ Feito', test: (n) => kanbanStatus(n) === 'done' },
-       { key: 'none', label: 'Sem status', test: (n) => !kanbanStatus(n) }];
+       { key: 'done', label: '✅ Feita', test: (n) => kanbanStatus(n) === 'done' }];
   groups.forEach((g) => {
     const col = document.createElement('div');
     col.className = 'kanban-col';
@@ -2102,8 +2113,10 @@ function applyKanbanDrop(n, groupKey) {
   if (state.kanbanGroup === 'priority') {
     patch.priority = groupKey === 'none' ? null : groupKey;
   } else {
+    // Situação de verdade + etiqueta antiga em sincronia (compatibilidade).
+    patch.status = groupKey === 'done' ? 'feito' : groupKey === 'doing' ? 'fazendo' : 'fazer';
     const tags = (n.tags || []).filter((t) => !Object.values(KANBAN_TAGS).includes(t));
-    if (groupKey !== 'none') tags.push(KANBAN_TAGS[groupKey]);
+    tags.push(KANBAN_TAGS[groupKey] || KANBAN_TAGS.todo);
     patch.tags = tags;
   }
   saveNotePatch(patch);
@@ -2205,17 +2218,22 @@ function renderEditor() {
   if (!keepTyping) {
     sel.value = n.notebookId || '';
     $('#note-priority').value = n.priority || '';
+    $('#note-status').value = n.status || 'fazer';
     $('#note-due').value = n.dueDate || '';
     $('#note-recurrence').value = n.recurrence || '';
     $('#note-goal').value = n.wordGoal || '';
     $('#note-reminder').value = n.reminderAt ? toLocalInputValue(new Date(n.reminderAt)) : '';
+    $('#note-reminder-repeat').value = n.reminderRepeat || '';
+    $('#note-reminder-early').value = String(n.reminderEarlyMin || 0);
   }
   const badge = $('#reminder-badge');
   if (n.reminderAt) {
     badge.classList.remove('hidden');
     const overdue = new Date(n.reminderAt) < new Date();
     badge.classList.toggle('overdue', overdue);
-    badge.textContent = (overdue ? 'Lembrete vencido: ' : 'Lembrete: ') + fmtDateTime(n.reminderAt);
+    badge.textContent = (overdue ? 'Lembrete vencido: ' : 'Lembrete: ') + fmtDateTime(n.reminderAt) +
+      (n.reminderRepeat ? ' ↻' : '') +
+      (n.reminderEarlyMin ? ' (avisa ' + (n.reminderEarlyMin >= 1440 ? '1 dia' : n.reminderEarlyMin >= 60 ? '1 hora' : n.reminderEarlyMin + ' min') + ' antes)' : '');
   } else badge.classList.add('hidden');
   const ed = $('#note-editor');
   if (!keepTyping) {
@@ -2231,7 +2249,8 @@ function renderEditor() {
   lockBtn.title = n.isLocked ? 'Remover a senha da nota' : 'Proteger com senha';
   lockBtn.setAttribute('aria-label', lockBtn.title);
   const details = $('#note-details');
-  if (details && !keepTyping) details.open = !!(n.recurrence || n.reminderAt || n.wordGoal);
+  // No celular os detalhes nascem fechados: abertos comiam metade da tela.
+  if (details && !keepTyping) details.open = window.innerWidth > 900 && !!(n.recurrence || n.reminderAt || n.wordGoal);
   const trashed = !!n.trashedAt;
   $('#btn-trash').classList.toggle('hidden', trashed);
   const proxyTrash = $('#menu-proxy-trash');
@@ -2362,10 +2381,13 @@ async function saveOpenNote() {
       title: $('#note-title').value.trim(),
       notebookId: $('#note-notebook').value || null,
       priority: $('#note-priority').value || null,
+      status: $('#note-status').value || 'fazer',
       dueDate: $('#note-due').value || null,
       recurrence: $('#note-recurrence').value || null,
       wordGoal: $('#note-goal').value ? parseInt($('#note-goal').value, 10) : null,
-      reminderAt: $('#note-reminder').value ? new Date($('#note-reminder').value).toISOString() : null
+      reminderAt: $('#note-reminder').value ? new Date($('#note-reminder').value).toISOString() : null,
+      reminderRepeat: $('#note-reminder-repeat').value || null,
+      reminderEarlyMin: parseInt($('#note-reminder-early').value, 10) || 0
     };
     const text = plainTextOf(cleanHtml);
     let contentHtml = cleanHtml;
@@ -3370,6 +3392,19 @@ function bindEvents() {
   $('#note-recurrence').addEventListener('change', scheduleSave);
   $('#note-goal').addEventListener('change', scheduleSave);
   $('#note-reminder').addEventListener('change', scheduleSave);
+  $('#note-status').addEventListener('change', scheduleSave);
+  $('#note-reminder-repeat').addEventListener('change', scheduleSave);
+  $('#note-reminder-early').addEventListener('change', scheduleSave);
+  $$('[data-reminder-preset]').forEach((b) => b.addEventListener('click', () => {
+    const when = new Date();
+    if (b.dataset.reminderPreset === '1h') when.setHours(when.getHours() + 1);
+    else if (b.dataset.reminderPreset === 'today20') { when.setHours(20, 0, 0, 0); if (when <= new Date()) when.setDate(when.getDate() + 1); }
+    else if (b.dataset.reminderPreset === 'tomorrow9') { when.setDate(when.getDate() + 1); when.setHours(9, 0, 0, 0); }
+    else { when.setDate(when.getDate() + 7); when.setHours(9, 0, 0, 0); }
+    $('#note-reminder').value = toLocalInputValue(when);
+    scheduleSave();
+    toast('⏰ Lembrete marcado para ' + fmtDateTime(when.toISOString()) + '.');
+  }));
   const ed = $('#note-editor');
   ed.addEventListener('input', scheduleSave);
   ed.addEventListener('click', (e) => {
@@ -3440,6 +3475,7 @@ function bindEvents() {
     if (s && s.rangeCount && ed.contains(s.anchorNode)) {
       savedRange = s.getRangeAt(0).cloneRange();
       updateToolbarState();
+      if (typeof refreshTextSize === 'function') refreshTextSize();
     }
   });
   function restoreSelection() {
@@ -3492,6 +3528,100 @@ function bindEvents() {
       btn.classList.toggle('active', !!on);
     });
   }
+
+  /* ---- Tamanho da letra por número, igual ao Excel ---- */
+  const selTextSize = $('#sel-text-size');
+  let pendingTextSize = null; // escolhido com o cursor parado: vale para o que for digitado
+  const FONT_TAG_PT = { 1: 8, 2: 10, 3: 12, 4: 14, 5: 18, 6: 24, 7: 36 };
+  function convertFontTags(pt) {
+    ed.querySelectorAll('span[style*="xxx-large"]').forEach((sp) => { sp.style.fontSize = (pt || 36) + 'pt'; });
+    ed.querySelectorAll('font[size]').forEach((f) => {
+      const size = pt && f.getAttribute('size') === '7' ? pt : FONT_TAG_PT[f.getAttribute('size')];
+      if (!size) return;
+      f.querySelectorAll('[style*="font-size"]').forEach((el) => {
+        el.style.removeProperty('font-size');
+        if (!el.getAttribute('style')) el.removeAttribute('style');
+      });
+      const span = document.createElement('span');
+      span.style.fontSize = size + 'pt';
+      if (f.getAttribute('color')) span.style.color = f.getAttribute('color');
+      while (f.firstChild) span.appendChild(f.firstChild);
+      f.replaceWith(span);
+    });
+  }
+  function sizePtOf(el) {
+    if (!el || el.nodeType !== 1) return null;
+    return Math.round(parseFloat(getComputedStyle(el).fontSize) * 0.75);
+  }
+  function refreshTextSize() {
+    if (!selTextSize || document.activeElement === selTextSize) return;
+    if (pendingTextSize) { selTextSize.value = String(pendingTextSize.pt); return; }
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount && ed.contains(sel.anchorNode) ? sel.getRangeAt(0) : savedRange;
+    const sizes = new Set();
+    if (range && ed.contains(range.commonAncestorContainer)) {
+      if (range.collapsed) {
+        const n = range.startContainer;
+        const el = n.nodeType === 1
+          ? (n.childNodes[range.startOffset] && n.childNodes[range.startOffset].nodeType === 1 ? n.childNodes[range.startOffset] : n)
+          : n.parentElement;
+        const pt = sizePtOf(el); if (pt) sizes.add(pt);
+      } else {
+        const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = walker.nextNode())) {
+          if (tn.nodeValue && range.intersectsNode(tn)) { const pt = sizePtOf(tn.parentElement); if (pt) sizes.add(pt); }
+        }
+      }
+    }
+    if (!sizes.size) { const pt = sizePtOf(ed); if (pt) sizes.add(pt); }
+    if (sizes.size !== 1) { selTextSize.value = ''; return; } // tamanhos misturados: em branco, igual ao Excel
+    const pt = [...sizes][0];
+    selTextSize.querySelectorAll('option[data-temp]').forEach((o) => { if (Number(o.value) !== pt) o.remove(); });
+    if (!selTextSize.querySelector('option[value="' + pt + '"]')) {
+      const o = document.createElement('option');
+      o.value = String(pt); o.textContent = String(pt); o.dataset.temp = '1';
+      const next = [...selTextSize.options].find((x) => x.value && Number(x.value) > pt);
+      selTextSize.insertBefore(o, next || null);
+    }
+    selTextSize.value = String(pt);
+  }
+  if (selTextSize) selTextSize.addEventListener('change', () => {
+    const pt = Number(selTextSize.value);
+    if (!pt) { refreshTextSize(); return; }
+    restoreSelection();
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !ed.contains(sel.anchorNode)) {
+      const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
+      sel.removeAllRanges(); sel.addRange(r);
+    }
+    convertFontTags(null);
+    try { document.execCommand('styleWithCSS', false, false); } catch (err) {}
+    document.execCommand('fontSize', false, '7');
+    try { document.execCommand('styleWithCSS', false, true); } catch (err) {}
+    convertFontTags(pt);
+    const sel2 = window.getSelection();
+    pendingTextSize = sel2.isCollapsed && ed.contains(sel2.anchorNode)
+      ? { pt: pt, node: sel2.anchorNode, offset: sel2.anchorOffset } : null;
+    if (sel2.rangeCount && ed.contains(sel2.anchorNode)) savedRange = sel2.getRangeAt(0).cloneRange();
+    selTextSize.value = String(pt);
+    scheduleSave();
+  });
+  ed.addEventListener('input', () => {
+    if (pendingTextSize && ed.querySelector('font[size="7"], span[style*="xxx-large"]')) {
+      convertFontTags(pendingTextSize.pt);
+      pendingTextSize = null;
+    }
+  });
+  document.addEventListener('selectionchange', () => {
+    if (!pendingTextSize) return;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && ed.contains(sel.anchorNode) &&
+        (sel.anchorNode !== pendingTextSize.node || sel.anchorOffset !== pendingTextSize.offset)) {
+      if (ed.querySelector('font[size="7"], span[style*="xxx-large"]')) convertFontTags(pendingTextSize.pt);
+      pendingTextSize = null;
+    }
+  });
   $('#btn-record-audio').addEventListener('click', (e) => toggleAudioRecording(e.currentTarget));
   $('#tag-input').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
@@ -5616,6 +5746,9 @@ function updateEditorFlagButtons(n) {
 function positionDropdownMenu(panel, trigger) {
   if (!panel || !trigger || panel.classList.contains('hidden')) return;
   const margin = 8;
+  // Menu com muitos itens abre em duas colunas, sem rolar por dentro.
+  const itemCount = panel.querySelectorAll('.dropdown-item:not(.hidden)').length;
+  panel.classList.toggle('dropdown-wide', itemCount > 12);
   const rect = trigger.getBoundingClientRect();
   panel.style.maxHeight = '';
   const width = panel.offsetWidth;
@@ -7257,6 +7390,7 @@ function applyUrlParams() {
   if (!pendingUrlAction) return;
   const p = pendingUrlAction;
   pendingUrlAction = null;
+  if (p.snooze === 'tomorrow' && p.noteId) { snoozeReminderTomorrow(p.noteId); return; }
   if (p.snooze) { snoozeReminder(p.snooze, parseInt(p.snoozeMin, 10) || 10); return; }
   if (p.noteId) {
     if (state.notes.some((n) => n.id === p.noteId && !n.trashedAt)) openNote(p.noteId);
@@ -7574,10 +7708,9 @@ async function enableNotifications() {
   checkRemindersNow();
   return true;
 }
-function snoozeReminder(noteId, minutes) {
+function snoozeReminderUntil(noteId, when) {
   const n = state.notes.find((x) => x.id === noteId);
   if (!n) return;
-  const when = new Date(Date.now() + minutes * 60 * 1000);
   saveNotePatch({ ...n, reminderAt: when.toISOString(), updatedAt: nowIso() });
   markNotified(noteId, ''); // libera avisar de novo no novo horário
   const map = notifiedMap(); delete map[noteId];
@@ -7585,8 +7718,36 @@ function snoozeReminder(noteId, minutes) {
   renderAll();
   toast('⏰ Lembrete adiado para ' + fmtDateTime(when.toISOString()) + '.');
 }
-async function fireReminderNotification(n) {
-  const title = '🔔 Lembrete: ' + (n.title || 'Sem título');
+function snoozeReminder(noteId, minutes) {
+  snoozeReminderUntil(noteId, new Date(Date.now() + minutes * 60 * 1000));
+}
+function snoozeReminderTomorrow(noteId) {
+  const when = new Date();
+  when.setDate(when.getDate() + 1); when.setHours(9, 0, 0, 0);
+  snoozeReminderUntil(noteId, when);
+}
+/* Próxima vez de um lembrete que repete, pulando as vencidas com o
+ * aplicativo fechado (sem acumular avisos atrasados). */
+function nextReminderDate(fromIso, repeat) {
+  const d = new Date(fromIso);
+  if (!repeat || isNaN(d)) return null;
+  for (let i = 0; i < 400; i++) {
+    if (repeat === 'daily') d.setDate(d.getDate() + 1);
+    else if (repeat === 'weekly') d.setDate(d.getDate() + 7);
+    else if (repeat === 'monthly') {
+      const day = d.getDate();
+      d.setDate(1); d.setMonth(d.getMonth() + 1);
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(day, last));
+    } else if (repeat === 'weekdays') {
+      do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    } else return null;
+    if (d.getTime() > Date.now()) return d;
+  }
+  return d;
+}
+async function fireReminderNotification(n, early) {
+  const title = (early ? '⏰ Lembrete chegando: ' : '🔔 Lembrete: ') + (n.title || 'Sem título');
   const body = snippetOf(n) || 'Toque para abrir a nota.';
   try {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
@@ -7596,7 +7757,7 @@ async function fireReminderNotification(n) {
         tag: 'cv-reminder-' + n.id, data: { noteId: n.id },
         actions: [
           { action: 'snooze10', title: 'Adiar 10 min' },
-          { action: 'snooze60', title: 'Adiar 1 h' }
+          { action: 'snoozeTomorrow', title: 'Amanhã às 9h' }
         ]
       });
       return;
@@ -7606,18 +7767,40 @@ async function fireReminderNotification(n) {
 }
 function checkRemindersNow() {
   if (!state.pinUnlocked) return; // bloqueado: lembrete não mostra título de nota
-  if (!state.user) return;
+  // Modo local também avisa: lembrete não depende de conta conectada.
   const now = Date.now();
   const map = notifiedMap();
   activeNotes().forEach((n) => {
     if (!n.reminderAt) return;
     const when = new Date(n.reminderAt).getTime();
+    if (!when) return;
+    // Pré-aviso: apita uma vez, antes da hora.
+    const earlyMin = Number(n.reminderEarlyMin) || 0;
+    if (earlyMin && when > now && now >= when - earlyMin * 60000) {
+      const earlyKey = n.reminderAt + ':antes';
+      if (map[n.id] !== earlyKey && map[n.id] !== n.reminderAt) {
+        markNotified(n.id, earlyKey);
+        if (notificationsEnabled()) fireReminderNotification(n, true);
+        toast('⏰ Lembrete chegando (' + fmtDateTime(n.reminderAt) + '): ' + (n.title || 'Sem título'),
+          'Adiar 10 min', () => snoozeReminder(n.id, 10), 12000);
+      }
+      return;
+    }
     if (when > now) return;
     if (map[n.id] === n.reminderAt) return; // já avisou deste horário
     markNotified(n.id, n.reminderAt);
     if (notificationsEnabled()) fireReminderNotification(n);
-    toast('🔔 Lembrete: ' + (n.title || 'Sem título'), 'Adiar 10 min',
-      () => snoozeReminder(n.id, 10), 12000);
+    // Lembrete que repete já marca a próxima vez.
+    const next = n.reminderRepeat ? nextReminderDate(n.reminderAt, n.reminderRepeat) : null;
+    if (next) {
+      saveNotePatch({ ...n, reminderAt: next.toISOString(), updatedAt: nowIso() });
+      const m2 = notifiedMap(); delete m2[n.id];
+      safeSetItem(NOTIFIED_KEY, JSON.stringify(m2), 'os avisos de lembrete');
+      renderAll();
+    }
+    toast('🔔 Lembrete: ' + (n.title || 'Sem título') +
+      (next ? ' (repete: próxima vez ' + fmtDateTime(next.toISOString()) + ')' : ''),
+      'Adiar 10 min', () => snoozeReminder(n.id, 10), 12000);
   });
   updateAppBadge();
 }
@@ -7636,6 +7819,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (e) => {
     const data = e.data || {};
     if (data.type === 'cv-snooze' && data.noteId) snoozeReminder(data.noteId, data.minutes || 10);
+    if (data.type === 'cv-snooze-tomorrow' && data.noteId) snoozeReminderTomorrow(data.noteId);
     if (data.type === 'cv-open-note' && data.noteId &&
         state.notes.some((n) => n.id === data.noteId && !n.trashedAt)) openNote(data.noteId);
   });
@@ -13694,7 +13878,9 @@ function toolbarScrollState(scrollLeft, clientWidth, scrollWidth) {
 }
 function initToolbarScroll() {
   const wrap = document.querySelector('.toolbar-wrap');
-  const bar = wrap && (wrap.querySelector('.toolbar-essential') || wrap.querySelector('.toolbar'));
+  // A fileira inteira rola (essencial + Inserir + Mais + restante),
+  // não só o grupo essencial: é a barra toda, espírito NotaViva.
+  const bar = wrap && wrap.querySelector('.toolbar');
   if (!wrap || !bar) return;
   const btnLeft = wrap.querySelector('.tb-scroll-left');
   const btnRight = wrap.querySelector('.tb-scroll-right');
@@ -13732,6 +13918,9 @@ function initToolbarScroll() {
   let suppressClick = false;
   bar.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    // Seletor de letra, cores e itens de menu aberto não arrastam:
+    // o clique neles tem que funcionar direto.
+    if (e.target.closest && e.target.closest('select, input, .dropdown-menu')) return;
     drag = { x: e.clientX, left: bar.scrollLeft, moved: false, id: e.pointerId };
   });
   bar.addEventListener('pointermove', (e) => {
@@ -13740,6 +13929,8 @@ function initToolbarScroll() {
     if (!drag.moved && Math.abs(dx) > 5) {
       drag.moved = true;
       bar.classList.add('tb-dragging');
+      // Menu aberto não acompanha o arrastar: fecha, sem poluição.
+      if (typeof closeDropdownMenus === 'function') closeDropdownMenus();
       try { bar.setPointerCapture(e.pointerId); } catch (err) {}
     }
     if (drag.moved) bar.scrollLeft = drag.left - dx;
@@ -13769,9 +13960,11 @@ function initToolbarScroll() {
   if (window.MutationObserver) {
     new MutationObserver(update).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
+  window.addEventListener('load', update);
   update();
   requestAnimationFrame(update);
   setTimeout(update, 300);
+  setTimeout(update, 1200);
 }
 function initRound5() {
   migrateLegacyBiometricSecret();
@@ -14582,7 +14775,7 @@ const ponteDraftCache = new Map();
 async function ponteBuildDraft(n) {
   const cacheKey = [n.id, n.updatedAt, n.title, n.notebookId, (n.tags || []).join(','),
     n.isFavorite, n.isPinned, n.isArchived, n.trashedAt, n.priority, n.dueDate,
-    n.reminderAt, n.ord, (n.contentHtml || '').length,
+    n.reminderAt, n.status, n.ord, (n.contentHtml || '').length,
     ponteStore.map[n.id] ? ponteStore.map[n.id].baseRev : 0,
     n.notebookId && ponteStore.books[n.notebookId] ? ponteStore.books[n.notebookId].sharedBookId : ''].join('|');
   const cached = ponteDraftCache.get(cacheKey);
@@ -14622,7 +14815,13 @@ async function ponteBuildDraftFresh(n) {
     trashed: !!n.trashedAt,
     trashedAt: n.trashedAt || null,
     priority: PONTE_PRIO_PARA_COMUM[n.priority] || null,
-    status: preserved.status || null,
+    // Situação: 'fazer' viaja vazio; fazendo/feito vão como doing/done
+    // (o Anotaí traduz de volta). Situação desconhecida vinda de outro
+    // caderno fica preservada enquanto aqui ninguém mexer.
+    status: n.status === 'fazendo' ? 'doing' : n.status === 'feito' ? 'done'
+      : (preserved.status && entry && entry.appliedStatus === 'fazer' &&
+         !['doing', 'done', 'fazendo', 'feito', 'fazer', 'todo'].includes(preserved.status)
+         ? preserved.status : null),
     dueDate: n.dueDate || null,
     reminderAt: reminderAt,
     reminderOriginApp: reminderOriginApp,
@@ -14923,6 +15122,8 @@ async function ponteApplyRemoteNote(doc, localId) {
     isArchived: !!doc.archived,
     isLocked: false,
     priority: PONTE_PRIO_PARA_VERDE[doc.priority] || null,
+    status: ['fazendo', 'doing', 'em andamento'].includes(doc.status) ? 'fazendo'
+      : ['feito', 'done', 'concluida', 'concluída', 'completed'].includes(doc.status) ? 'feito' : 'fazer',
     dueDate: doc.dueDate || null,
     reminderAt: originOther ? null : (doc.reminderAt || null),
     trashedAt: doc.trashed ? (doc.trashedAt || doc.editedAt || nowIso()) : null,
@@ -14942,6 +15143,7 @@ async function ponteApplyRemoteNote(doc, localId) {
     baseRev: doc.rev,
     baseHash: doc.contentHash,
     preserved: { status: doc.status || null, reminderAt: doc.reminderAt || null, reminderOriginApp: doc.reminderOriginApp || null },
+    appliedStatus: patch.status,
     appliedReminderAt: patch.reminderAt,
     driveHtml: entry.driveHtml || {}
   };
@@ -15191,6 +15393,7 @@ async function pontePushNote(n, counts) {
         ponteStore.map[n.id] = {
           sharedId: sharedId, baseRev: main.rev, baseHash: draft.contentHash,
           preserved: { status: main.status || null, reminderAt: main.reminderAt || null, reminderOriginApp: main.reminderOriginApp || null },
+          appliedStatus: n.status || 'fazer',
           appliedReminderAt: n.reminderAt || null, driveHtml: built.driveHtml, localHash: draft.contentHash
         };
         ponteSaveStore();
@@ -15220,6 +15423,7 @@ async function pontePushNote(n, counts) {
     baseRev: main.rev,
     baseHash: main.contentHash,
     preserved: { status: main.status || null, reminderAt: main.reminderAt || null, reminderOriginApp: main.reminderOriginApp || null },
+    appliedStatus: n.status || 'fazer',
     appliedReminderAt: n.reminderAt || null,
     driveHtml: built.driveHtml,
     localHash: draft.contentHash

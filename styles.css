@@ -2388,3 +2388,184 @@ html[data-theme] .read-mode-banner, .read-mode-banner {
 .graph-edge-link { stroke: var(--accent); }
 .graph-node circle { stroke: var(--surface-2); }
 .graph-node text { fill: var(--text); }
+
+/* ---- Leva 2026-12-18: letra por número, situação, menus inteiros ---- */
+.note-editor { font-size: 12pt; }
+.tb-text-size {
+  flex: none; height: 40px; min-height: 40px; padding: 0 4px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); font-size: 14px;
+}
+.reminder-presets { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.reminder-presets .btn-ghost { min-height: 40px; }
+/* Menu longo: duas colunas e altura da tela, sem rolar por dentro. */
+.dropdown-menu.dropdown-wide {
+  width: min(540px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px;
+  max-height: calc(100dvh - 16px);
+}
+.dropdown-menu.dropdown-wide.hidden { display: none; }
+.dropdown-menu.dropdown-wide .dropdown-sep,
+.dropdown-menu.dropdown-wide .dropdown-heading { grid-column: 1 / -1; }
+.dropdown-menu.dropdown-wide .dropdown-item { min-height: 40px; }
+/* Celular: topo do editor enxuto, detalhes fechados ao abrir. */
+@media (max-width: 700px) {
+  #note-title { font-size: 24px; padding: 6px 0 2px; }
+  .editor-meta { gap: 4px 8px; margin: 2px 0; }
+  .editor-meta .tag-editor { flex: 1 1 140px; }
+  .editor-meta .tag-editor input { width: 96px; min-width: 80px; min-height: 36px; }
+  .editor-meta-main { width: auto; margin-left: 0; gap: 8px; }
+  .editor-meta-main label { flex: none; min-width: 0; font-size: 11.5px; }
+  .editor-meta-main select, .editor-meta-main input {
+    width: auto; min-height: 36px; padding: 4px 6px; font-size: 14px;
+  }
+  .note-details { margin: 0 0 6px; }
+  .note-details summary { min-height: 32px; padding: 2px 6px; }
+}
+
+@media (max-width: 700px) {
+  .dropdown-menu.dropdown-wide .dropdown-item {
+    min-height: 36px; padding: 6px 8px; font-size: 13.5px;
+  }
+  .editor-meta .tag-editor { flex: 1 1 100%; }
+  .editor-meta-main { flex-wrap: nowrap; width: 100%; gap: 6px; }
+  .editor-meta-main label { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .editor-meta-main select { max-width: 108px; }
+  .editor-meta-main input[type="date"] { width: 126px; }
+}
+
+@media (max-width: 700px) {
+  .editor-meta-main {
+    display: grid; grid-template-columns: 1fr 1fr 1.35fr;
+    width: 100%; gap: 6px; margin-left: 0;
+  }
+  .editor-meta-main label { min-width: 0; }
+  .editor-meta-main select, .editor-meta-main input[type="date"] {
+    width: 100%; max-width: none; min-width: 0;
+  }
+  .dropdown-menu.dropdown-wide .dropdown-item { min-height: 34px; padding: 5px 8px; }
+  .dropdown-menu.dropdown-wide .dropdown-sep { margin: 2px 4px; }
+}
+
+@media (max-width: 700px) {
+  .tag-editor-label { display: none; }
+  .editor-meta .tag-editor input { flex: 1; width: auto; }
+  .editor-meta-main .reminder-badge {
+    grid-column: 1 / -1; justify-self: start;
+    font-size: 11.5px; padding: 2px 8px;
+  }
+}
+
+/* =====================================================================
+ * Barra de formatação rolável de lado (2026-12-18-2), espírito NotaViva.
+ * Uma fileira só: letra por número, N, I, Anexar, Inserir e Mais vêm
+ * primeiro (o ⋯ da nota continua no topo do editor, sempre à vista);
+ * o resto (U, tachado, listas, tarefas) vem depois e se alcança
+ * rolando a fileira — arrastar com o mouse, roda do mouse de lado,
+ * deslize com o dedo e setinhas ‹ › nas pontas, que só aparecem
+ * quando há conteúdo escondido naquela direção (app.js:
+ * initToolbarScroll). Nada encolhe nem some: os botões mantêm o
+ * tamanho e quem rola é só esta fileira, sem barra de rolagem
+ * visível. As barras de rolagem gerais do app não foram mexidas.
+ * Cores só das variáveis do tema, em qualquer tema.
+ * ===================================================================== */
+.toolbar-wrap { position: relative; min-width: 0; max-width: 100%; }
+.toolbar {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 3px;
+  overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none; -ms-overflow-style: none;
+  max-width: 100%; min-width: 0;
+}
+.toolbar::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* Os dois grupos somem como caixa: os botões viram itens diretos da
+ * fileira, na ordem do HTML (essencial, Inserir, Mais, restante). */
+.toolbar-essential, .toolbar-secondary { display: contents; }
+.toolbar .tb-text-size,
+.toolbar .tb-sep,
+.toolbar-menu-wrap,
+.toolbar button,
+.toolbar-essential > button,
+.toolbar-secondary > button,
+.toolbar .tb-attach-btn,
+.toolbar button[data-cmd="insertUnorderedList"],
+.toolbar button[data-cmd="insertOrderedList"],
+.toolbar button[data-cmd="checklist"] {
+  flex: 0 0 auto; flex-grow: 0; flex-shrink: 0;
+}
+.toolbar-essential > button,
+.toolbar-secondary > button {
+  min-width: 40px; height: 40px; min-height: 40px;
+  padding: 0 8px; font-size: 14.5px; white-space: nowrap;
+  overflow: visible; text-overflow: clip;
+}
+.toolbar-menu-btn { min-height: 40px; white-space: nowrap; }
+/* Desvanecimento suave na ponta com conteúdo escondido, atrás da
+ * setinha: pista visual sem poluição. */
+.toolbar-wrap.can-scroll-right .toolbar {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+          mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+}
+.toolbar-wrap.can-scroll-left .toolbar {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 48px);
+          mask-image: linear-gradient(to right, transparent, #000 48px);
+}
+.toolbar-wrap.can-scroll-left.can-scroll-right .toolbar {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+          mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+}
+/* Setinhas: só quando há conteúdo escondido naquela direção. */
+.toolbar-wrap .tb-scroll-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 4;
+  width: 34px; height: 42px; min-width: 34px; min-height: 42px;
+  display: none; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-2); color: var(--accent-dark);
+  font-size: 26px; line-height: 1; padding: 0 0 3px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .28);
+  cursor: pointer;
+}
+.toolbar-wrap.can-scroll-left .tb-scroll-left,
+.toolbar-wrap.can-scroll-right .tb-scroll-right { display: inline-flex !important; }
+.toolbar-wrap .tb-scroll-left { left: 3px; }
+.toolbar-wrap .tb-scroll-right { right: 3px; }
+.toolbar-wrap .tb-scroll-btn:hover {
+  background: var(--accent-soft); color: var(--accent-dark); border-color: var(--accent);
+}
+.toolbar-wrap .tb-scroll-btn:active { background: var(--accent-soft); }
+.toolbar-wrap .tb-scroll-btn:focus-visible,
+.toolbar button:focus-visible,
+.toolbar .tb-text-size:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .toolbar-wrap.can-scroll-left .toolbar,
+  .toolbar-wrap.can-scroll-right .toolbar { cursor: grab; }
+  .toolbar.tb-dragging { cursor: grabbing; }
+  .toolbar.tb-dragging button,
+  .toolbar.tb-dragging select { pointer-events: none; }
+}
+/* Barra compacta continua compacta, agora rolável também. */
+body.compact-toolbar .toolbar-essential > button,
+body.compact-toolbar .toolbar-secondary > button {
+  min-width: 34px; height: 36px; min-height: 36px; font-size: 13px;
+}
+body.compact-toolbar .toolbar .tb-text-size { height: 36px; min-height: 36px; }
+/* Celular: essencial inteiro à vista, resto rolando; a página em si
+ * nunca rola de lado por causa da barra. */
+@media (max-width: 520px) {
+  .toolbar { gap: 2px; padding: 4px; }
+  .toolbar-essential > button,
+  .toolbar-secondary > button {
+    min-width: 38px; height: 40px; min-height: 40px; padding: 0 5px;
+  }
+  .toolbar .tb-text-size { height: 40px; min-height: 40px; }
+  .toolbar-menu-btn { min-height: 40px; padding: 7px 8px; font-size: 13.5px; }
+  .toolbar .tb-sep { margin: 0 1px; }
+  .toolbar-wrap .tb-scroll-btn { width: 32px; min-width: 32px; height: 40px; min-height: 40px; }
+}
+@media print {
+  .toolbar-wrap { display: none !important; }
+}

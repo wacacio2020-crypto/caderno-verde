@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-17-3">
+  <link rel="stylesheet" href="styles.css?v=2026-12-18-2">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -182,7 +182,7 @@
             <span id="user-name" class="user-name"></span>
             <div class="sync-status" id="sync-status" role="status">Carregando…</div>
           </span>
-          <button id="btn-logout" class="btn-logout" type="button" title="Desconectar a sincronização com o Google">Desconectar</button>
+          <button id="btn-logout" class="btn-logout hidden" type="button" title="Desconectar a sincronização com o Google">Desconectar</button>
         </div>
         <div class="sidebar-footer-actions">
         <button id="btn-google-sync" class="btn-ghost" type="button">☁ Conectar Google</button>
@@ -256,7 +256,7 @@
       <div id="kanban-toggle" class="kanban-toggle hidden" role="group" aria-label="Agrupar Kanban por">
         <span>Agrupar por:</span>
         <button type="button" data-kanban-group="priority" class="active">Prioridade</button>
-        <button type="button" data-kanban-group="status">Status</button>
+        <button type="button" data-kanban-group="status">Situação</button>
       </div>
       <p id="list-empty" class="muted hidden">Nenhuma nota por aqui ainda.</p>
       <ul id="note-list" class="note-list"></ul>
@@ -294,7 +294,7 @@
       <section id="view-kanban" class="view hidden">
         <div class="kanban-head">
           <h2>Kanban</h2>
-          <p class="muted">Arraste as notas entre as colunas. Por prioridade, a coluna muda a prioridade; por status, a coluna muda as tags <code>kanban/todo</code>, <code>kanban/doing</code> e <code>kanban/done</code>.</p>
+          <p class="muted">Arraste as notas entre as colunas. Por prioridade, a coluna muda a prioridade; por situação, a coluna muda a situação da nota (A fazer, Fazendo, Feita).</p>
         </div>
         <div id="kanban-board" class="kanban-board"></div>
       </section>
@@ -386,20 +386,13 @@
             <button class="tb-scroll-btn tb-scroll-left" type="button" title="Ver opções anteriores da barra" aria-label="Ver opções anteriores da barra de formatação" tabindex="-1">‹</button>
           <div class="toolbar" role="toolbar" aria-label="Formatação">
             <div class="toolbar-essential">
+            <select id="sel-text-size" class="tb-text-size" title="Tamanho da letra" aria-label="Tamanho da letra"><option value=""></option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12" selected>12</option><option value="14">14</option><option value="16">16</option><option value="18">18</option><option value="20">20</option><option value="22">22</option><option value="24">24</option><option value="26">26</option><option value="28">28</option><option value="32">32</option><option value="36">36</option><option value="40">40</option><option value="48">48</option><option value="56">56</option><option value="64">64</option><option value="72">72</option></select>
+            <span class="tb-sep"></span>
+            <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)" aria-label="Negrito (Ctrl+B)"><b>N</b></button>
+            <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)" aria-label="Itálico (Ctrl+I)"><i>I</i></button>
+            <span class="tb-sep"></span>
             <button class="tb-attach-btn" data-cmd="attach" type="button" title="Anexar arquivo (PDF, documento…)" aria-label="Anexar arquivo (PDF, documento…)">📎 <span class="tb-label">Anexar</span></button>
             <span class="tb-sep"></span>
-            <button class="tb-desktop-essential" data-cmd="formatBlock:h1" type="button" title="Título grande" aria-label="Título grande">H1</button>
-            <button class="tb-desktop-essential" data-cmd="formatBlock:h2" type="button" title="Título" aria-label="Título">H2</button>
-            <button class="tb-desktop-essential" data-cmd="formatBlock:h3" type="button" title="Subtítulo" aria-label="Subtítulo">H3</button>
-            <span class="tb-sep tb-desktop-essential"></span>
-            <button data-cmd="bold" type="button" title="Negrito (Ctrl+B)" aria-label="Negrito (Ctrl+B)"><b>B</b></button>
-            <button data-cmd="italic" type="button" title="Itálico (Ctrl+I)" aria-label="Itálico (Ctrl+I)"><i>I</i></button>
-            <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)" aria-label="Sublinhado (Ctrl+U)"><u>U</u></button>
-            <button class="tb-desktop-essential" data-cmd="strikeThrough" type="button" title="Tachado" aria-label="Tachado"><s>S</s></button>
-            <span class="tb-sep"></span>
-            <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores" aria-label="Lista com marcadores">• <span class="tb-label">Lista</span></button>
-            <button class="tb-desktop-essential" data-cmd="insertOrderedList" type="button" title="Lista numerada" aria-label="Lista numerada">1. <span class="tb-label">Lista</span></button>
-            <button data-cmd="checklist" type="button" title="Lista de tarefas" aria-label="Lista de tarefas">☑ <span class="tb-label">Tarefas</span></button>
             </div>
             <div class="menu-wrap toolbar-menu-wrap">
               <button id="btn-toolbar-insert" class="toolbar-menu-btn" type="button" title="Inserir na nota" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-toolbar-insert">Inserir ▾</button>
@@ -421,12 +414,9 @@
             <div class="menu-wrap toolbar-menu-wrap">
               <button id="btn-toolbar-more" class="toolbar-menu-btn" type="button" title="Mais formatações" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-toolbar-more">Mais ▾</button>
               <div id="menu-toolbar-more" class="dropdown-menu hidden" role="menu" aria-label="Mais formatações">
-                <button class="dropdown-item tb-mobile-only" data-cmd="formatBlock:h1" type="button" role="menuitem">H1 Título grande</button>
-                <button class="dropdown-item tb-mobile-only" data-cmd="formatBlock:h2" type="button" role="menuitem">H2 Título</button>
-                <button class="dropdown-item tb-mobile-only" data-cmd="formatBlock:h3" type="button" role="menuitem">H3 Subtítulo</button>
-                <button class="dropdown-item tb-mobile-only" data-cmd="strikeThrough" type="button" role="menuitem"><s>S</s> Tachado</button>
-                <button class="dropdown-item tb-mobile-only" data-cmd="insertOrderedList" type="button" role="menuitem">1. Lista numerada</button>
-                <span class="dropdown-sep tb-mobile-only" aria-hidden="true"></span>
+                <button class="dropdown-item" data-cmd="formatBlock:h1" type="button" role="menuitem">Título 1</button>
+                <button class="dropdown-item" data-cmd="formatBlock:h2" type="button" role="menuitem">Título 2</button>
+                <button class="dropdown-item" data-cmd="formatBlock:h3" type="button" role="menuitem">Título 3</button>
                 <button class="dropdown-item" data-cmd="undo" type="button" role="menuitem">↩ Desfazer</button>
                 <button class="dropdown-item" data-cmd="redo" type="button" role="menuitem">↪ Refazer</button>
                 <button class="dropdown-item" data-cmd="formatBlock:p" type="button" role="menuitem">P Texto normal</button>
@@ -459,6 +449,15 @@
                 <button class="dropdown-item" data-cmd="removeFormat" type="button" role="menuitem">✕ Limpar formatação</button>
               </div>
             </div>
+            <div class="toolbar-secondary">
+            <span class="tb-sep"></span>
+            <button data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)" aria-label="Sublinhado (Ctrl+U)"><u>U</u></button>
+            <button data-cmd="strikeThrough" type="button" title="Tachado" aria-label="Tachado"><s>S</s></button>
+            <span class="tb-sep"></span>
+            <button data-cmd="insertUnorderedList" type="button" title="Lista com marcadores" aria-label="Lista com marcadores">• <span class="tb-label">Lista</span></button>
+            <button data-cmd="insertOrderedList" type="button" title="Lista numerada" aria-label="Lista numerada">1. <span class="tb-label">Lista</span></button>
+            <button data-cmd="checklist" type="button" title="Lista de tarefas" aria-label="Lista de tarefas">☑ <span class="tb-label">Tarefas</span></button>
+            </div>
             <input id="tb-image-file" type="file" accept="image/*" hidden>
             <input id="tb-attach-file" type="file" hidden>
             <input id="tb-ocr-file" type="file" accept="image/*" hidden>          </div>
@@ -480,6 +479,13 @@
                   <option value="low">🟢 Baixa</option>
                 </select>
               </label>
+              <label>Situação
+                <select id="note-status">
+                  <option value="fazer">📝 A fazer</option>
+                  <option value="fazendo">🔨 Fazendo</option>
+                  <option value="feito">✅ Feita</option>
+                </select>
+              </label>
               <label>Vencimento
                 <input id="note-due" type="date">
               </label>
@@ -499,6 +505,30 @@
               <label>Lembrete
                 <input id="note-reminder" type="datetime-local">
               </label>
+              <label>Lembrete repete
+                <select id="note-reminder-repeat">
+                  <option value="">Não repete</option>
+                  <option value="daily">Todo dia</option>
+                  <option value="weekdays">Dias úteis</option>
+                  <option value="weekly">Toda semana</option>
+                  <option value="monthly">Todo mês</option>
+                </select>
+              </label>
+              <label>Avisar antes
+                <select id="note-reminder-early">
+                  <option value="0">Na hora</option>
+                  <option value="10">10 min antes</option>
+                  <option value="30">30 min antes</option>
+                  <option value="60">1 hora antes</option>
+                  <option value="1440">1 dia antes</option>
+                </select>
+              </label>
+              <span class="reminder-presets" role="group" aria-label="Atalhos de lembrete">
+                <button class="btn-ghost btn-small" type="button" data-reminder-preset="1h">Daqui a 1 hora</button>
+                <button class="btn-ghost btn-small" type="button" data-reminder-preset="today20">Hoje às 20h</button>
+                <button class="btn-ghost btn-small" type="button" data-reminder-preset="tomorrow9">Amanhã às 9h</button>
+                <button class="btn-ghost btn-small" type="button" data-reminder-preset="week">Semana que vem</button>
+              </span>
               <label>Meta de palavras
                 <input id="note-goal" type="number" min="0" max="100000" placeholder="Ex.: 500">
               </label>
@@ -571,6 +601,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-17-3"></script>
+  <script src="app.js?v=2026-12-18-2"></script>
 </body>
 </html>
