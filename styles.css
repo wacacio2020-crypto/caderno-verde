@@ -2719,9 +2719,11 @@ body.simple-mode #menu-toolbar-more [data-click-target="btn-export-menu"] {
    visível embaixo da fileira, igual à do NotaViva. */
 .toolbar{scrollbar-width:none!important}
 .toolbar::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
-.toolbar-barrinha{position:relative;height:10px;margin:1px 12px 5px;border-radius:999px;
-  background:transparent;cursor:pointer;touch-action:none}
-.toolbar-barrinha-thumb{position:absolute;top:2px;left:0;height:6px;border-radius:999px;
-  background:color-mix(in srgb, var(--text) 35%, transparent)}
+.toolbar-barrinha{position:relative;height:12px;margin:2px 12px 6px;border-radius:999px;flex:none;
+  background:color-mix(in srgb, var(--text) 14%, transparent);cursor:pointer;touch-action:none}
+.toolbar-barrinha-thumb{position:absolute;top:2px;left:0;height:8px;border-radius:999px;cursor:grab;
+  background:color-mix(in srgb, var(--text) 55%, transparent);transition:background .15s}
+.toolbar-barrinha:hover .toolbar-barrinha-thumb{background:color-mix(in srgb, var(--text) 75%, transparent)}
+.toolbar-barrinha.arrastando .toolbar-barrinha-thumb{background:color-mix(in srgb, var(--text) 88%, transparent);cursor:grabbing}
 @media print{.toolbar-barrinha{display:none!important}}
 
