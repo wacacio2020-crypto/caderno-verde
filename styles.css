@@ -1966,7 +1966,8 @@ mark, ::highlight(cv-find) { background: var(--accent-soft); color: var(--text);
   min-height: 40px; padding: 7px 10px; font-size: 13.5px;
   justify-content: flex-start; white-space: nowrap;
 }
-.note-actions #btn-read-mode { grid-column: auto; justify-content: flex-start; font-size: 13.5px; }
+/* Habilitar/Concluir edição é a ação principal: linha inteira, sem apertar o Favoritar. */
+.note-actions #btn-read-mode { grid-column: 1 / -1; justify-content: center; font-size: 13.5px; }
 .note-actions .menu-wrap { grid-column: auto; width: auto; }
 .note-actions .export-trigger { justify-content: space-between; }
 .note-actions .export-label { display: inline; }

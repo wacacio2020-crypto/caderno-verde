@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-18-2';
+const APP_VERSION = '2026-12-18-3';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -966,6 +966,7 @@ async function signOut() {
   if (auth) { try { await auth.signOut(); } catch (e) {} }
   state.user = null; state.notes = []; state.notebooks = []; state.openNoteId = null;
   state.mode = 'local';
+  readMode = true;
   state.pinUnlocked = false;
   Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
   Object.keys(decryptedCache).forEach((k) => delete decryptedCache[k]);
@@ -1123,6 +1124,8 @@ async function finishUnlock(msg) {
   ['#pin-input', '#pin-new', '#pin-new-confirm'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
   if (!state.user) enterApp({ name: 'Modo local', email: '' }, 'local');
   else checkPinGate();
+  readMode = true; // nota aberta volta em leitura depois do desbloqueio
+  if (state.openNoteId) renderEditor();
   updateGoogleSyncButton();
   if (typeof armAutoLock === 'function') armAutoLock();
   if (typeof applyUrlParams === 'function') applyUrlParams();
@@ -1237,6 +1240,7 @@ async function lockAppNow(msg) {
   if (!pinHash()) { showLockScreen(); return; }
   if (state.openNoteId) { try { await saveOpenNote(); } catch (e) {} }
   if (typeof ponteOnLock === 'function') ponteOnLock();
+  readMode = true; // bloquear fecha a edição: ao desbloquear, leitura
   state.pinUnlocked = false;
   lockBiometricStep = false;
   Object.keys(notePasswords).forEach((k) => delete notePasswords[k]);
@@ -1318,6 +1322,11 @@ function upsertNotebook(patch) {
   else state.notebooks.push(normalizeNotebook(patch));
   if (state.mode === 'local') persist();
 }
+/* Notas recém-criadas neste aparelho nascem editando; a marca é
+ * consumida na primeira abertura e expira sozinha (importar várias
+ * notas não deixa as outras abrindo em edição depois). Nota que já
+ * existia abre sempre em leitura. */
+const justCreatedNoteIds = new Set();
 function newNote(overrides) {
   const note = normalizeNote({
     id: uid(), notebookId: state.viewNotebookId || null,
@@ -1330,6 +1339,8 @@ function newNote(overrides) {
   });
   upsertNote(note);
   if (state.mode === 'cloud') saveDoc('notes', note);
+  justCreatedNoteIds.add(note.id);
+  setTimeout(() => justCreatedNoteIds.delete(note.id), 10000);
   return note;
 }
 function newNotebook(name, color, icon, parentId) {
@@ -2128,7 +2139,9 @@ function currentNote() { return state.notes.find((n) => n.id === state.openNoteI
 function openNote(id) {
   // Salva o que estava sendo digitado na nota anterior antes de trocar.
   if (state.openNoteId && state.openNoteId !== id && editorState.dirty) saveOpenNote();
-  readMode = false;
+  // Nota existente abre sempre em leitura (edição fechada); só a nota
+  // recém-criada, na primeira abertura, nasce editando.
+  readMode = !justCreatedNoteIds.delete(id);
   state.openNoteId = id;
   editorState.noteId = id;
   editorState.dirty = false;
@@ -2139,7 +2152,7 @@ function openNote(id) {
   renderAll();
   maybeRestoreDraft(id);
   pushHistoryState();
-  if (window.innerWidth > 900) {
+  if (!readMode && window.innerWidth > 900) {
     const ed = $('#note-editor');
     if (ed && !$('#editor-body').classList.contains('hidden')) { ed.focus(); placeCaretAtEnd(ed); }
   }
@@ -3409,6 +3422,7 @@ function bindEvents() {
   ed.addEventListener('input', scheduleSave);
   ed.addEventListener('click', (e) => {
     if (e.target.matches('input[type="checkbox"]')) {
+      if (readMode) { e.preventDefault(); return; } // corpo travado em leitura
       const li = e.target.closest('li');
       if (li) li.classList.toggle('done', e.target.checked);
       if (e.target.checked) e.target.setAttribute('checked', 'checked');
@@ -3648,8 +3662,8 @@ function bindEvents() {
       const plain = await decryptHtml(n.contentHtml, pw);
       notePasswords[n.id] = pw; decryptedCache[n.id] = plain;
       err.classList.add('hidden');
+      readMode = true; // nota existente desbloqueada abre em leitura
       renderEditor();
-      const ed2 = $('#note-editor'); if (ed2) ed2.focus();
     } catch (e) {
       err.textContent = 'Senha incorreta.';
       err.classList.remove('hidden');
@@ -3818,7 +3832,7 @@ const prefs = Object.assign({
   privacyBlur: false,
   simpleMode: false,
   typewriter: false,
-  autoLockMin: 5,           // ligada de fábrica: 5 min (0 = desligado; 5/15/30)
+  autoLockMin: 1,           // ligada de fábrica: 1 min (0 = desligado; 1/5/15/30)
   listMode: 'list',         // list | grid | compact
   sidebarWidth: 280,
   listWidth: 340,
@@ -4882,8 +4896,12 @@ function editorInputExtras() {
 }
 
 /* ---------------- modo leitura e modo foco + Pomodoro ---------------- */
-let readMode = false;
+/* Nasce em leitura: nota restaurada ao reabrir o app abre com a
+ * edição fechada e o botão "Habilitar edição" visível. */
+let readMode = true;
 function setReadMode(on) {
+  // Concluir edição grava o que estava sendo digitado antes de travar.
+  if (on && !readMode && state.openNoteId && editorState.dirty) saveOpenNote();
   readMode = !!on;
   updateReadModeUi();
 }
@@ -4895,7 +4913,7 @@ function updateReadModeUi() {
   const title = $('#note-title');
   if (title) title.readOnly = readMode;
   const btn = $('#btn-read-mode');
-  if (btn) btn.textContent = readMode ? '✏️ Editar' : '✓ Concluir';
+  if (btn) btn.textContent = readMode ? '✏️ Habilitar edição' : '✓ Concluir edição';
   const banner = $('#read-mode-banner');
   if (banner) banner.classList.toggle('hidden', !readMode);
   // Etiquetas/prioridade/vencimento continuam visíveis no modo leitura,
@@ -5624,7 +5642,7 @@ function appendSettingsExtras(wrap) {
   sec.innerHTML += '<p class="muted">Desbloqueie com a digital ou o rosto deste aparelho. A digital é só deste aparelho e não vai para os outros — cada um ativa a sua. ' +
     'A senha da nota continua valendo em qualquer aparelho.</p>' +
     '<label>Travar automaticamente depois de parado<select id="m-pref-autolock">' +
-    [[0, 'Nunca'], [5, '5 minutos'], [15, '15 minutos'], [30, '30 minutos']]
+    [[0, 'Nunca'], [1, '1 minuto'], [5, '5 minutos'], [15, '15 minutos'], [30, '30 minutos']]
       .map(([v, l]) => '<option value="' + v + '"' + (Number(prefs.autoLockMin) === v ? ' selected' : '') + '>' + l + '</option>').join('') +
     '</select></label><p class="muted">Ao voltar depois desse tempo, ou ao fechar e abrir, o caderno pede PIN ou digital/rosto de novo.</p>';
   const bioBtn = document.createElement('button');
@@ -5644,8 +5662,10 @@ function appendSettingsExtras(wrap) {
   lockSave.type = 'button'; lockSave.className = 'btn-primary'; lockSave.textContent = 'Salvar trava automática';
   lockSave.addEventListener('click', () => {
     prefs.autoLockMin = parseInt(sec.querySelector('#m-pref-autolock').value, 10);
+    prefs.autoLockExplicit = true; // escolha da pessoa: respeitada nas migrações
+    prefs.autoLockDefaultV3 = true;
     savePrefs(); armAutoLock();
-    toast(prefs.autoLockMin ? 'Trava automática em ' + prefs.autoLockMin + ' minutos.' : 'Trava automática desligada.');
+    toast(prefs.autoLockMin ? 'Trava automática em ' + prefs.autoLockMin + (prefs.autoLockMin === 1 ? ' minuto.' : ' minutos.') : 'Trava automática desligada.');
   });
   sec.appendChild(bioBtn); sec.appendChild(bioTest); sec.appendChild(bioOff); sec.appendChild(lockSave);
   wrap.appendChild(sec);
@@ -5839,7 +5859,10 @@ function buildNewNoteMenu(panel) {
 function initButtonLayout() {
   const on = (id, event, fn) => { const el = $(id); if (el) el.addEventListener(event, fn); };
   on('#btn-commands', 'click', () => openPalette());
-  on('#btn-enable-edit', 'click', () => setReadMode(false));
+  on('#btn-enable-edit', 'click', () => {
+    setReadMode(false);
+    const ed = $('#note-editor'); if (ed) ed.focus();
+  });
   on('#btn-reorder', 'click', () => {
     if (state.sort === 'manual') {
       state.sort = 'updated';
@@ -5954,7 +5977,11 @@ function initExtras() {
   on('#btn-restore-all', 'click', restoreAllTrash);
   on('#btn-delete-old-trash', 'click', deleteOldTrash);
   on('#btn-advance-due', 'click', advanceDueDate);
-  on('#btn-read-mode', 'click', () => setReadMode(!readMode));
+  on('#btn-read-mode', 'click', () => {
+    const wasRead = readMode;
+    setReadMode(!readMode);
+    if (wasRead) { const ed = $('#note-editor'); if (ed) ed.focus(); }
+  });
   on('#btn-focus', 'click', () => setFocusMode(true));
   on('#btn-focus-exit', 'click', () => setFocusMode(false));
   on('#btn-pomodoro-toggle', 'click', pomodoroToggle);
@@ -6065,6 +6092,7 @@ function initExtras() {
     try {
       const plain = await decryptHtml(n.contentHtml, pw);
       notePasswords[n.id] = pw; decryptedCache[n.id] = plain;
+      readMode = true; // nota existente desbloqueada abre em leitura
       renderEditor();
       toast('Nota desbloqueada com a digital/rosto.');
     } catch (e) { toast('Não foi possível desbloquear. Use a senha da nota.'); }
@@ -7456,7 +7484,8 @@ function persistScratchpad() {
 let prefsCloudReady = false;
 let prefsSyncTimer = null;
 const PREFS_SYNC_KEYS = ['theme', 'accent', 'editorFont', 'fontSize', 'lineHeight', 'spellcheck',
-  'compactToolbar', 'privacyBlur', 'simpleMode', 'typewriter', 'autoLockMin', 'autoLockDefaultV2', 'listMode',
+  'compactToolbar', 'privacyBlur', 'simpleMode', 'typewriter', 'autoLockMin', 'autoLockDefaultV2',
+  'autoLockDefaultV3', 'autoLockExplicit', 'listMode',
   'printTags', 'printDate', 'printHideDone', 'savedSearches', 'dailyWordGoal', 'collapsedNotebooks',
   'notifications'];
 function syncPrefsToCloud() {
@@ -7488,9 +7517,20 @@ function subscribePrefsCloud() {
           state.settings = { ...state.settings, ...data.settings };
           safeSetItem(SETTINGS_KEY, JSON.stringify(state.settings), 'as configurações');
         }
-        if (changed) {
+        /* Preferência antiga vinda da nuvem (5 min de fábrica, sem a
+         * marca nova nem escolha explícita) migra para 1 minuto aqui
+         * também, senão a nuvem desfazia a migração local. */
+        let migratedAutoLock = false;
+        if (!prefs.autoLockDefaultV3) {
+          prefs.autoLockDefaultV3 = true;
+          if (!prefs.autoLockExplicit && Number(prefs.autoLockMin) === 5) prefs.autoLockMin = 1;
+          migratedAutoLock = true;
+        }
+        if (changed || migratedAutoLock) {
           safeSetItem(PREFS_KEY, JSON.stringify(prefs), 'a aparência');
           applyPrefs(); renderSidebar(); renderList();
+          if (typeof armAutoLock === 'function') armAutoLock();
+          if (migratedAutoLock) syncPrefsToCloud();
         }
       }, (e) => { prefsCloudReady = true; console.warn('Aparência na nuvem indisponível:', e && e.code); });
     state.unsubscribers.push(unsub);
@@ -7571,6 +7611,7 @@ window.addEventListener('popstate', (e) => {
   if (st.note && st.note !== state.openNoteId) {
     if (state.notes.some((n) => n.id === st.note && !n.trashedAt)) {
       const id = st.note;
+      readMode = true;
       state.openNoteId = id;
       editorState.noteId = id;
       editorState.dirty = false;
@@ -14190,7 +14231,7 @@ function updateEditStateBadge() {
     badge.textContent = '🔒 Trancada';
     badge.className = 'edit-state-badge locked';
   } else if (readMode) {
-    badge.textContent = '✓ Concluída';
+    badge.textContent = '📖 Leitura';
     badge.className = 'edit-state-badge done';
   } else {
     badge.textContent = '✏️ Editando';
@@ -14510,6 +14551,17 @@ function initRound6() {
   if (!prefs.autoLockDefaultV2) {
     prefs.autoLockDefaultV2 = true;
     if (!prefs.autoLockMin) prefs.autoLockMin = 5;
+    savePrefs();
+  }
+  /* 11) padrão novo da trava automática: 1 minuto. Antes o padrão de
+   * fábrica era 5 e não havia marca de escolha explícita, então:
+   * 5 min sem marca de escolha = padrão antigo -> migra para 1;
+   * Nunca/15/30 só existem se a pessoa escolheu -> respeita. Depois
+   * desta versão, salvar nas configurações marca autoLockExplicit e
+   * até um 5 escolhido na mão passa a ser respeitado. */
+  if (!prefs.autoLockDefaultV3) {
+    prefs.autoLockDefaultV3 = true;
+    if (!prefs.autoLockExplicit && Number(prefs.autoLockMin) === 5) prefs.autoLockMin = 1;
     savePrefs();
   }
   applyPrefs();
