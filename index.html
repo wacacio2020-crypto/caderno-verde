@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-19-1">
+  <link rel="stylesheet" href="styles.css?v=2026-12-19-2">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -620,6 +620,47 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-19-1"></script>
+  <script src="app.js?v=2026-12-19-2"></script>
+
+<script>
+/* Barrinha horizontal visível embaixo da fileira de formatação, igual
+   à do NotaViva: fina, discreta, acompanha a rolagem e dá para
+   arrastar/clicar nela. Some quando a fileira cabe inteira. */
+(function(){
+  var SEL='.toolbar', WRAP='.toolbar-wrap', AFTER=false;
+  function init(){
+    var el=document.querySelector(SEL);
+    if(!el||el.dataset.barrinha)return;
+    el.dataset.barrinha='1';
+    var track=document.createElement('div');
+    track.className='toolbar-barrinha'; track.setAttribute('aria-hidden','true');
+    var thumb=document.createElement('div');
+    thumb.className='toolbar-barrinha-thumb'; track.appendChild(thumb);
+    if(AFTER){ el.parentElement.insertBefore(track, el.nextSibling); }
+    else { (el.closest(WRAP)||el.parentElement).appendChild(track); }
+    function upd(){
+      var max=el.scrollWidth-el.clientWidth;
+      if(max<=1){ track.style.display='none'; return; }
+      track.style.display='block';
+      var w=Math.max(40, track.clientWidth*el.clientWidth/el.scrollWidth);
+      thumb.style.width=w+'px';
+      thumb.style.left=((track.clientWidth-w)*(el.scrollLeft/max))+'px';
+    }
+    el.addEventListener('scroll',upd,{passive:true});
+    window.addEventListener('resize',upd);
+    setInterval(upd,700); upd();
+    track.addEventListener('pointerdown',function(e){
+      e.preventDefault();
+      var r=track.getBoundingClientRect(), max=el.scrollWidth-el.clientWidth;
+      function move(ev){ var x=Math.min(Math.max(ev.clientX-r.left,0),r.width); el.scrollLeft=max*(x/r.width); }
+      move(e);
+      function up(){ window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',up); }
+      window.addEventListener('pointermove',move); window.addEventListener('pointerup',up);
+    });
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init); else init();
+  setInterval(init,1000);
+})();
+</script>
 </body>
 </html>

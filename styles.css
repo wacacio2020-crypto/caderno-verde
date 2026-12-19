@@ -2695,3 +2695,33 @@ body.simple-mode #menu-toolbar-more [data-click-target="btn-export-menu"] {
 @media print {
   .toolbar-wrap { display: none !important; }
 }
+
+/* Barrinha de rolagem visível da fileira de formatação (2026-12-19-2),
+ * igual à do NotaViva: fina (6px), discreta, embaixo dos botões,
+ * nas cores do tema ativo. Arrastar, roda do mouse, dedo e setinhas
+ * ‹ › continuam funcionando. Barras gerais do app não mexidas. */
+.toolbar {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 35%, transparent) transparent;
+  padding-bottom: 4px;
+}
+.toolbar::-webkit-scrollbar { display: block; width: 6px; height: 6px; }
+.toolbar::-webkit-scrollbar-track { background: transparent; }
+.toolbar::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 35%, transparent);
+  border-radius: 999px;
+}
+.toolbar::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+/* Barrinha própria (a nativa some sobreposta no celular): fina e
+   visível embaixo da fileira, igual à do NotaViva. */
+.toolbar{scrollbar-width:none!important}
+.toolbar::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
+.toolbar-barrinha{position:relative;height:10px;margin:1px 12px 5px;border-radius:999px;
+  background:transparent;cursor:pointer;touch-action:none}
+.toolbar-barrinha-thumb{position:absolute;top:2px;left:0;height:6px;border-radius:999px;
+  background:color-mix(in srgb, var(--text) 35%, transparent)}
+@media print{.toolbar-barrinha{display:none!important}}
+
