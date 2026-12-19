@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-18-3';
+const APP_VERSION = '2026-12-19-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -2270,12 +2270,23 @@ function renderEditor() {
   if (proxyTrash) proxyTrash.classList.toggle('hidden', trashed);
   $('#btn-restore').classList.toggle('hidden', !trashed);
   $('#btn-delete-forever').classList.toggle('hidden', !trashed);
+  // Os mesmos estados valem para os atalhos dentro do ··· Mais da barra.
+  const tbTrash = $('#menu-toolbar-trash');
+  if (tbTrash) tbTrash.classList.toggle('hidden', trashed);
+  const tbRestore = $('#menu-toolbar-restore');
+  if (tbRestore) tbRestore.classList.toggle('hidden', !trashed);
+  const tbDelete = $('#menu-toolbar-delete-forever');
+  if (tbDelete) tbDelete.classList.toggle('hidden', !trashed);
   $('#btn-duplicate').disabled = trashed;
   $('#btn-move').disabled = trashed;
   $('#btn-export').disabled = trashed;
   $('#btn-export-pdf').disabled = trashed;
   const exportTrigger = $('#btn-export-dropdown');
   if (exportTrigger) exportTrigger.disabled = trashed;
+  $$('#menu-toolbar-more [data-click-target]').forEach((proxy) => {
+    const target = document.getElementById(proxy.dataset.clickTarget);
+    if (target) proxy.disabled = !!target.disabled;
+  });
   renderNoteTags(n);
   renderEditorExtras(n);
   if (!keepTyping && !state.pendingWrites) setSaveStatus('idle');
@@ -3432,7 +3443,9 @@ function bindEvents() {
   });
   ed.addEventListener('paste', handlePaste);
   $$('.toolbar button[data-cmd]').forEach((b) => b.addEventListener('click', async (e) => {
-    e.preventDefault(); ed.focus();
+    e.preventDefault();
+    if (readMode) return; // em leitura a formatação fica travada
+    ed.focus();
     const cmd = b.dataset.cmd;
     if (cmd === 'checklist') {
       document.execCommand('insertHTML', false, '<ul class="checklist"><li><input type="checkbox"><span>Nova tarefa</span></li></ul><p></p>');
@@ -4919,6 +4932,12 @@ function updateReadModeUi() {
   // Etiquetas/prioridade/vencimento continuam visíveis no modo leitura,
   // mas sem aceitar edição (nem por teclado).
   $$('#view-editor .editor-meta, #view-editor .note-details-grid').forEach((el) => { el.inert = readMode; });
+  // Barra igual à do NotaViva: em leitura a formatação trava (ícones,
+  // tamanho da letra e itens de formatação/inserir do menu), mas o
+  // botão ··· Mais continua abrindo com as ações da nota.
+  $$('.toolbar > button.tb-btn, .toolbar > select.tb-text-size').forEach((el) => { el.disabled = readMode; });
+  $$('#menu-toolbar-more .dropdown-item:not(.tb-note-action), #menu-toolbar-more input[type="color"]')
+    .forEach((el) => { el.disabled = readMode; });
 }
 let focusMode = false;
 function setFocusMode(on) {
@@ -13945,6 +13964,8 @@ function initToolbarScroll() {
   // Roda do mouse sobre a barra rola de lado (só quando há para onde ir;
   // no fim da barra a roda volta a rolar a página normalmente).
   bar.addEventListener('wheel', (e) => {
+    // Menu ··· Mais aberto e seletor de letra rolam no próprio eixo.
+    if (e.target.closest && e.target.closest('.dropdown-menu, select, input')) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1;
     const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
     if (!delta) return;
@@ -13958,7 +13979,7 @@ function initToolbarScroll() {
   let drag = null;
   let suppressClick = false;
   bar.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.pointerType === 'touch' || e.button !== 0) return; // dedo rola nativo
     // Seletor de letra, cores e itens de menu aberto não arrastam:
     // o clique neles tem que funcionar direto.
     if (e.target.closest && e.target.closest('select, input, .dropdown-menu')) return;
@@ -13978,7 +13999,10 @@ function initToolbarScroll() {
   });
   const endDrag = (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    if (drag.moved) suppressClick = true;
+    if (drag.moved) {
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 350);
+    }
     drag = null;
     bar.classList.remove('tb-dragging');
   };

@@ -2570,3 +2570,128 @@ body.compact-toolbar .toolbar .tb-text-size { height: 36px; min-height: 36px; }
 @media print {
   .toolbar-wrap { display: none !important; }
 }
+
+/* =====================================================================
+ * Barra de formatação igual à do NotaViva (2026-12-19-1).
+ * Fileira única rolável de lado: tamanho da letra por número (62×32),
+ * desfazer/refazer, divisória, N I S tachado marca-texto, divisória,
+ * listas/tarefa, divisória, tabela/link/imagem/anexar e o botão
+ * ··· Mais com borda no fim da fileira. Ícones compactos 28×28 sem
+ * fundo (só realce ao passar o mouse), SVG de 16px. Setinhas ‹ ›
+ * sobrepostas nas pontas (22×34, meia-arredondadas, com sombra) só
+ * quando há botão escondido naquela direção (app.js: initToolbarScroll;
+ * arrastar, roda do mouse e dedo rolam). Inserir, Mais e as ações da
+ * nota moram dentro do ··· Mais, com nome: nenhuma função some.
+ * Cores só das variáveis do tema ativo, em qualquer tema; a identidade
+ * do Caderno Verde (caixa com borda sobre a superfície) continua.
+ * As barras de rolagem gerais do app não foram mexidas.
+ * ===================================================================== */
+.toolbar-wrap { position: relative; min-width: 0; max-width: 100%; }
+.toolbar {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
+  overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none; -ms-overflow-style: none;
+  max-width: 100%; min-width: 0; min-height: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px 10px 0 0;
+  cursor: grab;
+}
+.toolbar::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.toolbar > * { flex: none; }
+.toolbar.tb-dragging { cursor: grabbing; }
+.toolbar.tb-dragging button { cursor: grabbing; }
+/* Sem desvanecimento nas pontas: quem avisa é a setinha, igual ao NotaViva. */
+.toolbar-wrap.can-scroll-left .toolbar,
+.toolbar-wrap.can-scroll-right .toolbar,
+.toolbar-wrap.can-scroll-left.can-scroll-right .toolbar {
+  -webkit-mask-image: none; mask-image: none;
+}
+.toolbar > select.tb-text-size,
+body.compact-toolbar .toolbar > select.tb-text-size {
+  width: 62px; height: 32px; min-height: 32px; flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 14px; font-weight: 500; cursor: pointer;
+}
+.toolbar > button.tb-btn,
+body.compact-toolbar .toolbar > button.tb-btn {
+  width: 28px; height: 28px; min-width: 28px; min-height: 28px;
+  padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--dim);
+  display: grid; place-items: center;
+  font-size: 15px; line-height: 1;
+  transition: background .15s, color .15s;
+}
+.toolbar > button.tb-btn svg { width: 16px; height: 16px; display: block; }
+.toolbar > button.tb-btn:hover:not(:disabled) {
+  background: var(--accent-soft); color: var(--accent-dark);
+}
+.toolbar > button.tb-btn.active {
+  background: var(--accent-soft); color: var(--accent-dark);
+}
+.toolbar > button.tb-btn:disabled { opacity: .42; cursor: not-allowed; }
+.toolbar > .tb-sep {
+  width: 1px; height: 16px; align-self: center; flex: none;
+  background: var(--border); margin: 0 4px;
+}
+.toolbar > .toolbar-menu-wrap { margin-left: auto; }
+.toolbar .tb-more {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 32px; min-height: 32px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.toolbar .tb-more svg { width: 16px; height: 16px; display: block; }
+.toolbar .tb-more:hover,
+.toolbar .tb-more[aria-expanded="true"] {
+  background: var(--accent-soft); color: var(--accent-dark);
+  border-color: var(--accent);
+}
+.toolbar > button.tb-btn:focus-visible,
+.toolbar > select.tb-text-size:focus-visible,
+.toolbar .tb-more:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+/* Setinhas sobrepostas nas pontas, só com botão escondido daquele lado. */
+.toolbar-wrap .tb-scroll-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 4;
+  width: 22px; height: 34px; min-width: 22px; min-height: 34px;
+  display: none; align-items: center; justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text);
+  font-size: 18px; line-height: 1; padding: 0 0 2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .18);
+  cursor: pointer;
+}
+.toolbar-wrap.can-scroll-left .tb-scroll-left,
+.toolbar-wrap.can-scroll-right .tb-scroll-right { display: inline-flex !important; }
+.toolbar-wrap .tb-scroll-left { left: 2px; border-radius: 0 8px 8px 0; }
+.toolbar-wrap .tb-scroll-right { right: 2px; border-radius: 8px 0 0 8px; }
+.toolbar-wrap .tb-scroll-btn:hover {
+  background: var(--accent-soft); color: var(--accent-dark);
+  border-color: var(--accent);
+}
+.toolbar-wrap .tb-scroll-btn:active { transform: translateY(-50%) scale(.96); }
+.toolbar-wrap .tb-scroll-btn:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+/* Modo leitura: a barra continua à vista, formatação travada e o
+ * ··· Mais abrindo com as ações da nota (app.js: updateReadModeUi). */
+#view-editor.read-mode .toolbar-wrap { display: block; }
+#view-editor.read-mode .toolbar { display: flex; }
+#view-editor.read-mode .toolbar .tb-more { opacity: 1; cursor: pointer; }
+/* Modo simples continua escondendo o avançado, também nos atalhos do Mais. */
+body.simple-mode #menu-toolbar-more [data-click-target="btn-compare"],
+body.simple-mode #menu-toolbar-more [data-click-target="btn-slides"],
+body.simple-mode #menu-toolbar-more [data-click-target="btn-versions"],
+body.simple-mode #menu-toolbar-more [data-click-target="btn-export-menu"] {
+  display: none !important;
+}
+@media print {
+  .toolbar-wrap { display: none !important; }
+}
