@@ -2696,7 +2696,7 @@ body.simple-mode #menu-toolbar-more [data-click-target="btn-export-menu"] {
   .toolbar-wrap { display: none !important; }
 }
 
-/* Barrinha de rolagem visível da fileira de formatação (2026-12-19-2),
+/* Barrinha de rolagem visível da fileira de formatação (2026-12-19-5),
  * igual à do NotaViva: fina (6px), discreta, embaixo dos botões,
  * nas cores do tema ativo. Arrastar, roda do mouse, dedo e setinhas
  * ‹ › continuam funcionando. Barras gerais do app não mexidas. */
@@ -2715,15 +2715,22 @@ body.simple-mode #menu-toolbar-more [data-click-target="btn-export-menu"] {
   background: color-mix(in srgb, var(--text) 55%, transparent);
 }
 
-/* Barrinha própria (a nativa some sobreposta no celular): fina e
-   visível embaixo da fileira, igual à do NotaViva. */
+/* Barrinha própria (a nativa some sobreposta no celular): fina (6px)
+   e SEMPRE visível embaixo da fileira (2026-12-19-5), igual à do
+   NotaViva — inclusive no computador, onde a fileira cabe inteira
+   (aí o botão dela ocupa a largura toda; ver o script no fim do
+   index.html). Posição e estados de arrasto da versão que estava no
+   ar; cor sempre da variável do tema ativo, em qualquer tema. */
 .toolbar{scrollbar-width:none!important}
 .toolbar::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
-.toolbar-barrinha{position:relative;height:6px;margin:0;border-radius:999px;flex:none;
+.toolbar-barrinha{display:block;position:relative;height:6px;margin:0;border-radius:999px;flex:none;
   background:transparent;cursor:pointer;touch-action:none}
 .toolbar-barrinha-thumb{position:absolute;top:0;left:0;height:6px;border-radius:999px;cursor:grab;
-  background:rgba(148,163,184,.55);transition:background .15s}
-.toolbar-barrinha:hover .toolbar-barrinha-thumb{background:rgba(148,163,184,.8)}
-.toolbar-barrinha.arrastando .toolbar-barrinha-thumb{background:rgba(100,116,139,.85);cursor:grabbing}
+  background:color-mix(in srgb, var(--text) 35%, transparent);transition:background .15s}
+.toolbar-barrinha:hover .toolbar-barrinha-thumb{background:color-mix(in srgb, var(--text) 55%, transparent)}
+.toolbar-barrinha.arrastando .toolbar-barrinha-thumb{background:color-mix(in srgb, var(--text) 70%, transparent);cursor:grabbing}
+/* Com a barrinha sempre presente (6px embaixo), as setinhas ‹ ›
+   centram na fileira de botões, não no conjunto fileira+barrinha. */
+.toolbar-wrap .tb-scroll-btn{top:calc(50% - 3px)}
 @media print{.toolbar-barrinha{display:none!important}}
 

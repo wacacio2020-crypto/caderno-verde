@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-19-4';
+const APP_VERSION = '2026-12-19-5';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -13946,13 +13946,25 @@ function initToolbarScroll() {
   const btnRight = wrap.querySelector('.tb-scroll-right');
   const update = () => {
     const st = toolbarScrollState(bar.scrollLeft, bar.clientWidth, bar.scrollWidth);
-    wrap.classList.toggle('can-scroll-left', st.left);
-    wrap.classList.toggle('can-scroll-right', st.right);
+    // Só mexe na classe quando muda: o observador abaixo escuta classes
+    // e não pode entrar em laço com o próprio recálculo.
+    if (wrap.classList.contains('can-scroll-left') !== st.left) wrap.classList.toggle('can-scroll-left', st.left);
+    if (wrap.classList.contains('can-scroll-right') !== st.right) wrap.classList.toggle('can-scroll-right', st.right);
     if (btnLeft) btnLeft.tabIndex = st.left ? 0 : -1;
     if (btnRight) btnRight.tabIndex = st.right ? 0 : -1;
   };
+  // Recalcular também depois que o layout assenta (abrir nota, sair da
+  // leitura com Habilitar edição, trocar de painel no celular): sem
+  // isso a › podia ficar ausente na abertura até a pessoa rolar.
+  let scheduled = false;
+  const scheduleUpdate = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => { scheduled = false; update(); });
+    setTimeout(update, 350);
+  };
   const step = (dir) => {
-    const amount = Math.max(160, Math.round(bar.clientWidth * 0.7));
+    const amount = Math.max(160, Math.round(bar.clientWidth * 0.6));
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     bar.scrollBy({ left: dir * amount, behavior: reduce ? 'auto' : 'smooth' });
   };
@@ -14021,11 +14033,21 @@ function initToolbarScroll() {
     ro.observe(bar);
     ro.observe(wrap);
   }
-  window.addEventListener('resize', update);
+  window.addEventListener('resize', scheduleUpdate);
   if (window.MutationObserver) {
-    new MutationObserver(update).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    // body: tema/modo/painel do celular (data-mobile-panel, kb-open).
+    // #view-editor: read-mode ao abrir nota existente e ao Habilitar
+    // edição. #editor-body: hidden ao abrir/fechar nota (e nota com
+    // senha). #pin-screen: desbloquear mostra o editor já com a ›.
+    const mo = new MutationObserver(scheduleUpdate);
+    mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-mobile-panel'] });
+    ['#view-editor', '#editor-body', '#pin-screen'].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) mo.observe(el, { attributes: true, attributeFilter: ['class', 'hidden'] });
+    });
   }
-  window.addEventListener('load', update);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleUpdate).catch(() => {});
+  window.addEventListener('load', scheduleUpdate);
   update();
   requestAnimationFrame(update);
   setTimeout(update, 300);

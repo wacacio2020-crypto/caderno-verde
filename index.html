@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-19-4">
+  <link rel="stylesheet" href="styles.css?v=2026-12-19-5">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -620,12 +620,14 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-19-4"></script>
+  <script src="app.js?v=2026-12-19-5"></script>
 
 <script>
 /* Barrinha horizontal visível embaixo da fileira de formatação, igual
-   à do NotaViva: fina, discreta, acompanha a rolagem e dá para
-   arrastar/clicar nela. Some quando a fileira cabe inteira. */
+   à do NotaViva: fina, discreta, SEMPRE visível — inclusive no
+   computador, quando a fileira cabe inteira (aí o botão dela ocupa
+   a largura toda). Acompanha a rolagem e dá para arrastar/clicar
+   nela quando há o que rolar (arrasto sem pulo, da versão no ar). */
 (function(){
   var SEL='.toolbar', WRAP='.toolbar-wrap', AFTER=false;
   function init(){
@@ -640,8 +642,10 @@
     else { (el.closest(WRAP)||el.parentElement).appendChild(track); }
     function upd(){
       var max=el.scrollWidth-el.clientWidth;
-      if(max<=1){ track.style.display='none'; return; }
+      /* Sempre visível, mesmo cabendo tudo (computador): nesse caso o
+         botão ocupa a barrinha inteira, encostado à esquerda. */
       track.style.display='block';
+      if(max<=1){ thumb.style.width='100%'; thumb.style.left='0px'; return; }
       var w=Math.max(40, track.clientWidth*el.clientWidth/el.scrollWidth);
       thumb.style.width=w+'px';
       thumb.style.left=((track.clientWidth-w)*(el.scrollLeft/max))+'px';
@@ -653,6 +657,7 @@
       if(e.button!==undefined&&e.button!==0)return;
       e.preventDefault();
       var r=track.getBoundingClientRect(), max=el.scrollWidth-el.clientWidth;
+      if(max<=1) return; /* cabe tudo: barrinha visível, nada para rolar */
       var tw=thumb.offsetWidth, room=Math.max(1,r.width-tw);
       /* Pegou na bolinha: ela acompanha o mouse sem pular. Clicou na
          trilha: a barra vai para ali e continua arrastando. */
