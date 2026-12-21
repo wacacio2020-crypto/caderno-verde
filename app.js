@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-21-1';
+const APP_VERSION = '2026-12-21-2';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -920,28 +920,165 @@ function emailDeniedMessage() {
     ? 'Este e-mail não está autorizado a abrir o Caderno Verde.'
     : 'O Caderno Verde ainda não tem nenhum e-mail autorizado configurado, então o login está fechado por segurança. Configure o e-mail do dono e tente de novo.';
 }
+/* ---- janelinha do Google bloqueada: reserva automática ----
+ * A janelinha (signInWithPopup) é chamada direto no clique, sem nenhum
+ * await antes — é o gesto do clique que autoriza o navegador a abri-la.
+ * Mesmo assim alguns navegadores/aparelhos bloqueiam a janelinha. Nesse
+ * caso NÃO pedimos para a pessoa mexer em configuração: a mesma aba vai
+ * ao Google (signInWithRedirect) e volta para cá, e o retorno é tratado
+ * ao carregar (handleMainGoogleRedirectReturn / ponteHandleRedirectReturn).
+ * A marca abaixo diz qual conectar saiu (principal ou ponte); vale por
+ * 2 horas e é apagada ao tratar o retorno. Ela nunca desbloqueia nada:
+ * ao voltar, a tela de bloqueio pede o PIN/biometria como sempre, e o
+ * aviso do resultado aparece nela e de novo depois de desbloquear. */
+const GOOGLE_REDIRECT_KEY = 'caderno-verde-google-redirect-v1';
+let googleRedirectNotice = null; // {kind, ok, message} esperando o desbloqueio
+function googlePopupBlocked(e) {
+  return !!e && ['auth/popup-blocked',
+    'auth/operation-not-supported-in-this-environment',
+    'auth/web-storage-unsupported'].includes(String(e.code || ''));
+}
+function markGoogleRedirect(kind) {
+  try { localStorage.setItem(GOOGLE_REDIRECT_KEY, JSON.stringify({ kind: kind, at: Date.now() })); } catch (e) {}
+}
+function readGoogleRedirect() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GOOGLE_REDIRECT_KEY) || 'null');
+    if (!raw || !raw.kind) return null;
+    if (Date.now() - Number(raw.at || 0) > 2 * 60 * 60 * 1000) {
+      localStorage.removeItem(GOOGLE_REDIRECT_KEY);
+      return null;
+    }
+    return raw;
+  } catch (e) { return null; }
+}
+function clearGoogleRedirect(kind) {
+  const cur = readGoogleRedirect();
+  if (cur && (!kind || cur.kind === kind)) {
+    try { localStorage.removeItem(GOOGLE_REDIRECT_KEY); } catch (e) {}
+  }
+}
+function googleAuthErrorText(e) {
+  const code = e && e.code ? String(e.code) : '';
+  if (code.includes('popup-closed') || code.includes('cancelled')) {
+    return 'A janela do Google foi fechada antes de terminar. Toque em conectar de novo quando quiser.';
+  }
+  if (code.includes('network')) {
+    return 'Sem conexão com o Google agora. Confira a internet e toque em conectar de novo.';
+  }
+  if (code.includes('unauthorized-domain')) {
+    return 'O Google recusou a conexão neste endereço do site. Avise quem cuida do Caderno Verde para liberar este domínio no Firebase.';
+  }
+  if (code.includes('too-many-requests')) {
+    return 'O Google pediu para esperar um pouco (muitas tentativas seguidas). Aguarde alguns minutos e tente de novo.';
+  }
+  if (googlePopupBlocked(e)) {
+    return 'O navegador bloqueou a janelinha do Google e também não deixou ir pela mesma aba. Confira a internet e toque em conectar de novo.';
+  }
+  return 'Não foi possível conectar o Google agora. Confira a internet e toque em conectar de novo.';
+}
+/* Resultado do retorno do Google: visível já na tela de bloqueio (o
+ * aviso comum fica atrás dela) e repetido depois de desbloquear —
+ * na ponte, reabrindo o painel para continuar o backup/ensaio. */
+function queueGoogleRedirectNotice(kind, ok, message) {
+  googleRedirectNotice = { kind: kind, ok: !!ok, message: message };
+  if (state.pinUnlocked) { showGoogleRedirectNotice(); return; }
+  applyGoogleRedirectNoticeToLock();
+}
+/* A tela de bloqueio pode redesenhar depois do aviso (a conta que já
+ * estava conectada avisa por trás dela): o aviso é reaplicado a cada
+ * redesenho enquanto espera o desbloqueio, para nunca sumir em silêncio. */
+function applyGoogleRedirectNoticeToLock() {
+  if (!googleRedirectNotice || state.pinUnlocked) return;
+  if (typeof lockScreenMode === 'function' && lockScreenMode() !== 'unlock') return;
+  if (googleRedirectNotice.ok) {
+    const sub = $('#lock-sub');
+    if (sub) sub.textContent = '✅ ' + googleRedirectNotice.message +
+      ' Agora digite o PIN ou use a digital/rosto para continuar.';
+  } else if (!pinWaitSeconds()) {
+    setLockError('⚠️ ' + googleRedirectNotice.message);
+  }
+}
+function showGoogleRedirectNotice() {
+  if (!googleRedirectNotice || !state.pinUnlocked) return;
+  const notice = googleRedirectNotice;
+  googleRedirectNotice = null;
+  toast((notice.ok ? '✅ ' : '⚠️ ') + notice.message, null, null, 9000);
+  if (notice.kind === 'ponte' && typeof openPontePanel === 'function') openPontePanel();
+}
 /* O Google é só sincronização, nunca porta de entrada: este botão só
- * existe dentro do aplicativo, depois de desbloquear com PIN/biometria. */
-async function signInGoogle() {
+ * existe dentro do aplicativo, depois de desbloquear com PIN/biometria.
+ * Sem async/await antes da janelinha: ela abre direto no clique. */
+function signInGoogle() {
   if (!state.pinUnlocked) { showLockScreen(); return; }
   if (!FIREBASE_READY || !auth) {
     toast('A nuvem não está disponível agora. Suas notas continuam neste aparelho; tente sincronizar quando a internet voltar.');
     return;
   }
-  try {
-    const provider = new firebase.auth.GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await auth.signInWithPopup(provider);
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  auth.signInWithPopup(provider).then(async (cred) => {
+    if (!cred || !cred.user) {
+      toast('⚠️ O Google não confirmou a conta. Toque em Conectar Google e tente de novo.', null, null, 9000);
+      return;
+    }
     if (!emailAllowed(cred.user.email)) {
       await auth.signOut();
-      toast(emailDeniedMessage());
+      toast(emailDeniedMessage(), null, null, 9000);
       return;
     }
     toast('☁️ Sincronização com o Google ligada.');
     // onAuthStateChanged assume a partir daqui.
-  } catch (e) {
-    toast('Não foi possível conectar o Google para sincronizar. Verifique a internet e tente de novo.');
+  }).catch(async (e) => {
+    if (googlePopupBlocked(e)) {
+      // Reserva automática: mesma aba vai ao Google e volta.
+      markGoogleRedirect('principal');
+      toast('O navegador bloqueou a janelinha do Google. Sem problema: vou abrir o Google nesta mesma aba e já volto para cá.', null, null, 9000);
+      try {
+        await auth.signInWithRedirect(provider);
+        return; // a página sai para o Google; o retorno é tratado ao carregar
+      } catch (e2) {
+        clearGoogleRedirect('principal');
+        console.error(e2);
+        toast('⚠️ ' + googleAuthErrorText(e2), null, null, 9000);
+        return;
+      }
+    }
     console.error(e);
+    toast('⚠️ ' + googleAuthErrorText(e), null, null, 9000);
+  });
+}
+/* Volta do Google pela mesma aba (reserva da janelinha bloqueada) no
+ * conectar principal. Só age se foi este conectar que saiu; a conta
+ * continua travada no e-mail autorizado e nada desbloqueia sozinho. */
+async function handleMainGoogleRedirectReturn() {
+  const pending = readGoogleRedirect();
+  if (!pending || pending.kind !== 'principal') return;
+  clearGoogleRedirect('principal');
+  if (!FIREBASE_READY || !auth) {
+    queueGoogleRedirectNotice('principal', false,
+      'Você voltou do Google, mas a nuvem não está disponível agora para confirmar a conta. Confira a internet, recarregue a página e toque em Conectar Google de novo.');
+    return;
+  }
+  try {
+    const result = await auth.getRedirectResult();
+    const user = (result && result.user) || auth.currentUser || null;
+    if (!user) {
+      queueGoogleRedirectNotice('principal', false,
+        'O Google não confirmou a conta ao voltar para o Caderno Verde. Desbloqueie e toque em Conectar Google para tentar de novo.');
+      return;
+    }
+    if (!emailAllowed(user.email)) {
+      try { await auth.signOut(); } catch (e) {}
+      queueGoogleRedirectNotice('principal', false, emailDeniedMessage());
+      return;
+    }
+    queueGoogleRedirectNotice('principal', true,
+      'Google conectado para sincronizar (' + user.email + ').');
+    // onAuthStateChanged assume a sincronização a partir daqui.
+  } catch (e) {
+    console.error('Retorno do Google (principal) falhou:', e);
+    queueGoogleRedirectNotice('principal', false, googleAuthErrorText(e));
   }
 }
 function updateGoogleSyncButton() {
@@ -1076,10 +1213,12 @@ function updateLockScreen() {
       if (applyWait() <= 0) {
         clearInterval(pinLockoutTimer);
         setLockError('');
+        applyGoogleRedirectNoticeToLock();
         const input = $('#pin-input'); if (input) input.focus();
       }
     }, 500);
   }
+  applyGoogleRedirectNoticeToLock();
 }
 function showLockScreen() {
   const app = $('#app');
@@ -1134,6 +1273,9 @@ async function finishUnlock(msg) {
   if (typeof checkRemindersNow === 'function') checkRemindersNow();
   if (typeof ponteOnUnlock === 'function') ponteOnUnlock();
   if (msg) toast(msg);
+  // Voltou do Google pela mesma aba: mostra o resultado e, na ponte,
+  // reabre o painel para continuar de onde parou (backup/ensaio/ligar).
+  showGoogleRedirectNotice();
 }
 async function unlockWithPin() {
   if (pinWaitSeconds() > 0) { updateLockScreen(); return; }
@@ -3836,11 +3978,13 @@ function boot() {
       }
       updateGoogleSyncButton();
     });
+    handleMainGoogleRedirectReturn();
   } else {
     // Sem nuvem (sem internet na 1ª abertura ou Firebase não
     // configurado): modo local atrás do bloqueio, sem perder nada.
     enterApp({ name: 'Modo local', email: '' }, 'local');
     updateGoogleSyncButton();
+    handleMainGoogleRedirectReturn();
   }
 }
 document.addEventListener('DOMContentLoaded', boot);
@@ -15140,12 +15284,25 @@ function ponteRealBackend() {
   return {
     init: init,
     onAuth: (cb) => { if (!init()) { cb(null); return () => {}; } return auth2.onAuthStateChanged(cb); },
-    signIn: async () => {
+    // Sem async/await antes da janelinha: ela abre direto no clique.
+    // A conexão já foi iniciada ao carregar (ponteStartAuthWatch), então
+    // o clique não gasta o gesto iniciando o Firebase da casa comum.
+    signIn: () => {
       if (!init()) throw new Error('ponte-sem-firebase');
       const provider = new firebase.auth.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await auth2.signInWithPopup(provider);
-      return cred.user;
+      return auth2.signInWithPopup(provider).then((cred) => cred && cred.user);
+    },
+    // Reserva da janelinha bloqueada: mesma aba vai ao Google e volta.
+    signInRedirect: () => {
+      if (!init()) throw new Error('ponte-sem-firebase');
+      const provider = new firebase.auth.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      return auth2.signInWithRedirect(provider);
+    },
+    getRedirectResult: () => {
+      if (!init()) throw new Error('ponte-sem-firebase');
+      return auth2.getRedirectResult();
     },
     signOut: async () => { if (auth2) await auth2.signOut(); },
     listen: listen,
@@ -15174,7 +15331,8 @@ function ponteErrorText(e) {
   if (code.includes('unavailable') || code.includes('network')) return 'Sem conexão com a casa comum agora. As notas ficam neste aparelho e a ponte tenta de novo quando a internet voltar.';
   if (code.includes('invalid-argument')) return 'A casa comum recusou uma nota (grande demais ou campo fora do formato). Ela continua só neste caderno.';
   if (code.includes('popup-closed') || code.includes('cancelled')) return 'A janela do Google foi fechada antes de conectar a ponte.';
-  if (code.includes('popup-blocked')) return 'O navegador bloqueou a janela do Google. Permita janelas para este site e tente de novo.';
+  if (code.includes('popup-blocked') || code.includes('operation-not-supported') || code.includes('web-storage-unsupported')) return 'O navegador bloqueou a janelinha do Google e também não deixou ir pela mesma aba. Confira a internet e toque em conectar de novo.';
+  if (String(e && e.message || '').includes('ponte-sem-firebase')) return 'A casa comum não está disponível agora. Confira a internet, recarregue a página e tente de novo.';
   if (code.includes('resource-exhausted')) return 'A cota gratuita da casa comum acabou por hoje. A ponte pausa e volta amanhã; nada se perde.';
   return 'Não foi possível falar com a casa comum agora. Nada foi apagado; tente de novo em instantes.';
 }
@@ -15203,17 +15361,91 @@ function ponteStartAuthWatch() {
     ponteMaybeStart();
   });
 }
-async function ponteConnect() {
+/* Conectar a ponte: janelinha direto no clique (sem await antes) e, se
+ * o navegador bloquear, reserva automática pela mesma aba — sem pedir
+ * para mexer em configuração do navegador e sem falha silenciosa. */
+function ponteConnect() {
   if (!state.pinUnlocked) { showLockScreen(); return; }
   ponteStartAuthWatch();
+  const backend = ponteBackend();
+  let popupPromise;
   try {
-    await ponteBackend().signIn();
-    toast('🌉 Ponte conectada com a sua conta Google.');
+    popupPromise = backend.signIn();
   } catch (e) {
     console.error('Ponte: conectar falhou:', e);
-    toast('⚠️ ' + ponteErrorText(e));
+    toast('⚠️ ' + ponteErrorText(e), null, null, 9000);
+    ponteRefreshPanel();
+    return;
   }
-  ponteRefreshPanel();
+  Promise.resolve(popupPromise).then((user) => {
+    if (!user) {
+      toast('⚠️ O Google não confirmou a conta da ponte. Toque em conectar de novo.', null, null, 9000);
+      ponteRefreshPanel();
+      return;
+    }
+    toast('🌉 Ponte conectada com a sua conta Google.');
+    ponteRefreshPanel();
+  }).catch(async (e) => {
+    if (googlePopupBlocked(e) && typeof backend.signInRedirect === 'function') {
+      markGoogleRedirect('ponte');
+      toast('O navegador bloqueou a janelinha do Google. Sem problema: vou abrir o Google nesta mesma aba e já volto para cá.', null, null, 9000);
+      try {
+        await backend.signInRedirect();
+        return; // a página sai para o Google; o retorno é tratado ao carregar
+      } catch (e2) {
+        clearGoogleRedirect('ponte');
+        console.error('Ponte: reserva pela mesma aba falhou:', e2);
+        toast('⚠️ ' + ponteErrorText(e2), null, null, 9000);
+        ponteRefreshPanel();
+        return;
+      }
+    }
+    console.error('Ponte: conectar falhou:', e);
+    toast('⚠️ ' + ponteErrorText(e), null, null, 9000);
+    ponteRefreshPanel();
+  });
+}
+/* Volta do Google pela mesma aba no conectar da ponte. A conta continua
+ * travada no e-mail autorizado; nada desbloqueia sozinho — o painel só
+ * reabre depois do PIN/biometria (showGoogleRedirectNotice). */
+async function ponteHandleRedirectReturn() {
+  const pending = readGoogleRedirect();
+  if (!pending || pending.kind !== 'ponte') return;
+  clearGoogleRedirect('ponte');
+  const backend = ponteBackend();
+  if (typeof backend.getRedirectResult !== 'function') {
+    queueGoogleRedirectNotice('ponte', false,
+      'Você voltou do Google, mas não deu para confirmar a conta da ponte. Desbloqueie, abra o painel da ponte e toque em conectar de novo.');
+    return;
+  }
+  try {
+    const result = await backend.getRedirectResult();
+    const user = (result && result.user) || null;
+    if (!user) {
+      queueGoogleRedirectNotice('ponte', false,
+        'O Google não confirmou a conta da ponte ao voltar para o Caderno Verde. Desbloqueie e toque em conectar no painel da ponte para tentar de novo.');
+      ponteRefreshPanel();
+      return;
+    }
+    const email = String(user.email || '').toLowerCase();
+    if (!FB_ALLOWED_EMAILS.includes(email)) {
+      try { await backend.signOut(); } catch (e) {}
+      ponteState.user = null;
+      queueGoogleRedirectNotice('ponte', false,
+        'A ponte só aceita a sua conta Google. Desconectei a conta diferente sem sincronizar nada.');
+      ponteRefreshPanel();
+      return;
+    }
+    ponteState.user = { uid: user.uid, email: user.email, name: user.displayName || '', photo: user.photoURL || '' };
+    queueGoogleRedirectNotice('ponte', true,
+      'Ponte conectada com a sua conta Google (' + user.email + ').');
+    ponteRefreshPanel();
+    ponteMaybeStart();
+  } catch (e) {
+    console.error('Ponte: retorno do Google falhou:', e);
+    queueGoogleRedirectNotice('ponte', false, ponteErrorText(e));
+    ponteRefreshPanel();
+  }
 }
 async function ponteDisconnect() {
   ponteStopListeners();
@@ -15888,6 +16120,7 @@ function initPonte() {
   const btn = $('#btn-ponte');
   if (btn) btn.addEventListener('click', openPontePanel);
   ponteStartAuthWatch();
+  ponteHandleRedirectReturn();
   ponteMaybeStart();
   // Envio com respiro: qualquer salvamento local agenda uma conferência
   // da ponte (o hash decide o que realmente mudou; nada grava à toa).
