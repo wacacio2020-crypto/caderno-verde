@@ -2740,15 +2740,17 @@ body.simple-mode .toolbar > button[data-click-target="btn-export-menu"] {
 
 
 /* Respiro harmonioso na coluna da lista (2026-12-21-3, pedido dele
-   com print): os botões Prioridade/Imagem/Link (filtros rápidos)
-   estavam grudados no seletor "Mais recentes" logo abaixo (8px).
-   Conjunto equilibrado: busca -> botões 12px, botões -> Mais
-   recentes 14px, Mais recentes -> Tarefas/lista 12px. Só
+   com print; reforçado na 2026-12-21-4 porque na tela dele os
+   14px ainda pareciam grudados — "nao alterou"): os botões
+   Prioridade/Imagem/Link (filtros rápidos) estavam grudados no
+   seletor "Mais recentes" logo abaixo (8px). Conjunto equilibrado
+   e visível de verdade: busca -> botões ~16px, botões -> Mais
+   recentes 22px, Mais recentes -> Tarefas/lista 16px. Só
    espaçamento: função, ordem e cores (tema ativo) intactas. */
-.filter-chips { padding-top: 4px; padding-bottom: 14px; }
-.list-controls { padding-bottom: 12px; }
+.filter-chips { padding-top: 8px; padding-bottom: 22px; }
+.list-controls { padding-bottom: 16px; }
 @media (max-width: 900px) {
   /* No celular o seletor mora no menu ⋯: o respiro vale entre a
      busca, os botões e "Tarefas desta lista" logo abaixo. */
-  .filter-chips { padding-top: 4px; padding-bottom: 12px; }
+  .filter-chips { padding-top: 6px; padding-bottom: 18px; }
 }

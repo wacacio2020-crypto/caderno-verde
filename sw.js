@@ -11,7 +11,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-21-3';
+const APP_VERSION = '2026-12-21-4';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -19,8 +19,8 @@ const CDN_MAX_ENTRIES = 60; // limite simples do cache de bibliotecas
 const ASSETS = [
   './',
   'index.html',
-  'styles.css?v=2026-12-21-3',
-  'app.js?v=2026-12-21-3',
+  'styles.css?v=2026-12-21-4',
+  'app.js?v=2026-12-21-4',
   'firebase-config.js',
   'manifest.webmanifest',
   'icon.svg',
@@ -111,12 +111,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Arquivos do próprio site: cache da versão (endereço com ?v= casa
-  // com a cópia guardada ignorando a parte depois do ?). Arquivo de
-  // versão nova que ainda não está no cache vem da rede e entra nele.
+  // Arquivos do próprio site: cache da versão, casando o endereço
+  // EXATO, com o ?v= junto. Nunca ignorar o ?v=: era isso que
+  // segurava a versão velha no aparelho — a página nova (rede
+  // primeiro, acima) pedia styles.css?v=novo e o service worker
+  // antigo devolvia a cópia velha guardada, então fechar/abrir não
+  // mostrava a atualização (print dele em 2026-12-21, "nao
+  // alterou"). Arquivo de versão nova não está no cache antigo:
+  // vem da rede e entra nele; offline, a cópia exata da versão
+  // instalada continua abrindo.
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(event.request, { ignoreSearch: true });
+      const cached = await cache.match(event.request);
       if (cached) return cached;
       const response = await fetch(event.request);
       if (response && response.ok) {
