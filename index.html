@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-19-5">
+  <link rel="stylesheet" href="styles.css?v=2026-12-21-1">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -384,14 +384,19 @@
         <div id="editor-body">
           <div class="toolbar-wrap">
             <button class="tb-scroll-btn tb-scroll-left" type="button" title="Ver opções anteriores da barra" aria-label="Ver opções anteriores da barra de formatação" tabindex="-1">‹</button>
-          <!-- Barra de formatação igual à do NotaViva: fileira única
-               rolável de lado, ícones compactos em grupos separados por
-               divisórias, nesta ordem: tamanho da letra, desfazer/refazer,
-               N I S tachado marca-texto, listas/tarefa,
-               tabela/link/imagem/anexar e o botão ··· Mais no fim.
-               Setinhas ‹ › sobrepostas nas pontas só quando há botão
-               escondido naquela direção. Inserir, Mais e as ações da nota
-               ficam dentro do ··· Mais, com nome: nenhuma função some. -->
+          <!-- Barra de formatação: fileira única rolável de lado, SEM
+               menu vertical e SEM botão ··· Mais (2026-12-21-1, pedido
+               do Wéverton). Todos os itens que moravam no ··· Mais
+               viraram íconezinhos compactos (28px, sem fundo) na própria
+               fileira, rolando junto, em grupos com divisórias:
+               tamanho da letra, desfazer/refazer, N I S tachado
+               marca-texto + cor, listas/tarefa, tabela/link/imagem/
+               anexar, Inserir, Formatação e ações da Nota. O nome de
+               cada função vai no title/tooltip. Painéis que um item
+               abre (emoji, bloco, cores, exportações) continuam como
+               painel; o botão fica na fileira. Setinhas ‹ ›
+               sobrepostas nas pontas e barrinha sempre visível embaixo
+               continuam como estavam. -->
           <div class="toolbar" role="toolbar" aria-label="Formatação">
             <select id="sel-text-size" class="tb-text-size" title="Tamanho da letra" aria-label="Tamanho da letra"><option value=""></option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12" selected>12</option><option value="14">14</option><option value="16">16</option><option value="18">18</option><option value="20">20</option><option value="22">22</option><option value="24">24</option><option value="26">26</option><option value="28">28</option><option value="32">32</option><option value="36">36</option><option value="40">40</option><option value="48">48</option><option value="56">56</option><option value="64">64</option><option value="72">72</option></select>
             <button class="tb-btn" data-cmd="undo" type="button" title="Desfazer" aria-label="Desfazer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
@@ -402,6 +407,7 @@
             <button class="tb-btn" data-cmd="underline" type="button" title="Sublinhado (Ctrl+U)" aria-label="Sublinhado (Ctrl+U)"><u>S</u></button>
             <button class="tb-btn" data-cmd="strikeThrough" type="button" title="Tachado" aria-label="Tachado"><s>T</s></button>
             <button class="tb-btn" data-cmd="highlight" type="button" title="Marca-texto" aria-label="Marca-texto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
+            <input id="tb-highlight-color" class="tb-color-input" type="color" value="#fff176" title="Cor do marca-texto" aria-label="Cor do marca-texto">
             <span class="tb-sep" aria-hidden="true"></span>
             <button class="tb-btn" data-cmd="insertUnorderedList" type="button" title="Lista com marcadores" aria-label="Lista com marcadores"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
             <button class="tb-btn" data-cmd="insertOrderedList" type="button" title="Lista numerada" aria-label="Lista numerada"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6h1v4M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg></button>
@@ -411,71 +417,58 @@
             <button class="tb-btn" data-cmd="createLink" type="button" title="Inserir link" aria-label="Inserir link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
             <button class="tb-btn" data-cmd="image" type="button" title="Inserir imagem" aria-label="Inserir imagem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></button>
             <button class="tb-btn" data-cmd="attach" type="button" title="Anexar arquivo" aria-label="Anexar arquivo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-            <div class="menu-wrap toolbar-menu-wrap">
-              <button id="btn-toolbar-more" class="tb-more" type="button" title="Mais ferramentas de formatação" aria-label="Mais ferramentas de formatação" aria-haspopup="menu" aria-expanded="false" data-menu-button="menu-toolbar-more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>Mais</span></button>
-              <div id="menu-toolbar-more" class="dropdown-menu hidden" role="menu" aria-label="Mais ferramentas de formatação">
-                <div class="dropdown-heading">Inserir</div>
-                <button class="dropdown-item" data-cmd="noteLink" type="button" role="menuitem">📝🔗 Link para outra nota</button>
-                <button class="dropdown-item" data-cmd="blocks" type="button" role="menuitem">＋ Bloco (ou digite /)</button>
-                <button class="dropdown-item" data-cmd="emoji" type="button" role="menuitem">😀 Emoji</button>
-                <button class="dropdown-item" data-cmd="insertHorizontalRule" type="button" role="menuitem">― Linha horizontal</button>
-                <button id="btn-record-audio" class="dropdown-item" type="button" role="menuitem">🎙️ Gravar áudio</button>
-                <button class="dropdown-item" data-cmd="dictate" type="button" role="menuitem">🎤 Ditar por voz</button>
-                <button class="dropdown-item" data-cmd="draw" type="button" role="menuitem">✏️ Desenhar à mão</button>
-                <button class="dropdown-item" data-cmd="ocr" type="button" role="menuitem">🔤 Ler texto de foto/print</button>
-                <span class="dropdown-sep" aria-hidden="true"></span>
-                <div class="dropdown-heading">Formatação</div>
-                <button class="dropdown-item" data-cmd="formatBlock:h1" type="button" role="menuitem">Título 1</button>
-                <button class="dropdown-item" data-cmd="formatBlock:h2" type="button" role="menuitem">Título 2</button>
-                <button class="dropdown-item" data-cmd="formatBlock:h3" type="button" role="menuitem">Título 3</button>
-                <button class="dropdown-item" data-cmd="formatBlock:p" type="button" role="menuitem">P Texto normal</button>
-                <div class="dropdown-color-row">
-                  <button class="dropdown-item" data-cmd="highlight" type="button" role="menuitem">🖍 Marca-texto</button>
-                  <input id="tb-highlight-color" type="color" value="#fff176" title="Cor do marca-texto" aria-label="Cor do marca-texto">
-                </div>
-                <div class="dropdown-color-row">
-                  <button class="dropdown-item" data-cmd="textColor" type="button" role="menuitem"><span class="tb-color-a">A</span> Cor do texto</button>
-                  <input id="tb-text-color" type="color" value="#c0392b" title="Escolher cor do texto" aria-label="Escolher cor do texto">
-                </div>
-                <button class="dropdown-item" data-cmd="justifyLeft" type="button" role="menuitem">Esq — Alinhar à esquerda</button>
-                <button class="dropdown-item" data-cmd="justifyCenter" type="button" role="menuitem">Centro — Centralizar</button>
-                <button class="dropdown-item" data-cmd="justifyRight" type="button" role="menuitem">Dir — Alinhar à direita</button>
-                <button class="dropdown-item" data-cmd="justifyFull" type="button" role="menuitem">Just — Justificar</button>
-                <button class="dropdown-item" data-cmd="outdent" type="button" role="menuitem">⇤ Diminuir recuo</button>
-                <button class="dropdown-item" data-cmd="indent" type="button" role="menuitem">⇥ Aumentar recuo</button>
-                <button class="dropdown-item" data-cmd="subscript" type="button" role="menuitem">x₂ Subscrito</button>
-                <button class="dropdown-item" data-cmd="superscript" type="button" role="menuitem">x² Sobrescrito</button>
-                <button class="dropdown-item" data-cmd="formatBlock:blockquote" type="button" role="menuitem">❝ Citação</button>
-                <button class="dropdown-item" data-cmd="formatBlock:pre" type="button" role="menuitem">&lt;/&gt; Código</button>
-                <button class="dropdown-item" data-cmd="checklistTools" type="button" role="menuitem">☑✓ Ferramentas das tarefas</button>
-                <button class="dropdown-item" data-cmd="math" type="button" role="menuitem">∑ Fórmula</button>
-                <button class="dropdown-item" data-cmd="mermaid" type="button" role="menuitem">⬢ Diagrama</button>
-                <button class="dropdown-item" data-cmd="removeFormat" type="button" role="menuitem">✕ Limpar formatação</button>
-                <span class="dropdown-sep" aria-hidden="true"></span>
-                <div class="dropdown-heading">Nota</div>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-pin">📌 Fixar no topo</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-favorite">⭐ Favoritar</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-lock">🔒 Senha da nota</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-find">🔍 Localizar e substituir</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-toc">☰ Índice da nota</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-focus">🎯 Modo foco</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-speak">🔊 Ouvir a nota</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-slides">📽️ Apresentar como slides</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-compare">◫ Comparar com outra nota</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-versions">🕘 Versões</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-archive">📦 Arquivar / desarquivar</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-duplicate">⧉ Duplicar</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-move">📂 Mover para outro caderno</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-save-template">🧩 Salvar como modelo</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-share-note">📤 Compartilhar</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-export">⬇ Exportar Markdown (.md)</button>
-                <button class="dropdown-item tb-note-action" type="button" role="menuitem" data-click-target="btn-export-pdf">🖨️ Exportar PDF / Imprimir</button>
-                <button class="dropdown-item tb-note-action proxy-export-menu" type="button" role="menuitem" data-click-target="btn-export-menu">⬇ Mais exportações…</button>
-                <button id="menu-toolbar-trash" class="dropdown-item dropdown-danger tb-note-action" type="button" role="menuitem" data-click-target="btn-trash">🗑️ Mover para a lixeira</button>
-                <button id="menu-toolbar-restore" class="dropdown-item tb-note-action hidden" type="button" role="menuitem" data-click-target="btn-restore">↩ Restaurar da lixeira</button>
-                <button id="menu-toolbar-delete-forever" class="dropdown-item dropdown-danger tb-note-action hidden" type="button" role="menuitem" data-click-target="btn-delete-forever">🗑️ Excluir para sempre</button>
-              </div>
-            </div>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button class="tb-btn" data-cmd="noteLink" type="button" title="Link para outra nota" aria-label="Link para outra nota">📝</button>
+            <button class="tb-btn" data-cmd="blocks" type="button" title="Bloco (ou digite /)" aria-label="Bloco (ou digite /)">＋</button>
+            <button class="tb-btn" data-cmd="emoji" type="button" title="Emoji" aria-label="Emoji">😀</button>
+            <button class="tb-btn" data-cmd="insertHorizontalRule" type="button" title="Linha horizontal" aria-label="Linha horizontal">―</button>
+            <button id="btn-record-audio" class="tb-btn" type="button" title="Gravar áudio" aria-label="Gravar áudio">🎙️</button>
+            <button class="tb-btn" data-cmd="dictate" type="button" title="Ditar por voz" aria-label="Ditar por voz">🎤</button>
+            <button class="tb-btn" data-cmd="draw" type="button" title="Desenhar à mão" aria-label="Desenhar à mão">✏️</button>
+            <button class="tb-btn" data-cmd="ocr" type="button" title="Ler texto de foto/print" aria-label="Ler texto de foto/print">🔤</button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button class="tb-btn tb-btn-texto" data-cmd="formatBlock:h1" type="button" title="Título 1" aria-label="Título 1">H1</button>
+            <button class="tb-btn tb-btn-texto" data-cmd="formatBlock:h2" type="button" title="Título 2" aria-label="Título 2">H2</button>
+            <button class="tb-btn tb-btn-texto" data-cmd="formatBlock:h3" type="button" title="Título 3" aria-label="Título 3">H3</button>
+            <button class="tb-btn" data-cmd="formatBlock:p" type="button" title="Texto normal" aria-label="Texto normal">P</button>
+            <button class="tb-btn" data-cmd="textColor" type="button" title="Cor do texto" aria-label="Cor do texto"><span class="tb-color-a">A</span></button>
+            <input id="tb-text-color" class="tb-color-input" type="color" value="#c0392b" title="Escolher cor do texto" aria-label="Escolher cor do texto">
+            <button class="tb-btn" data-cmd="justifyLeft" type="button" title="Alinhar à esquerda" aria-label="Alinhar à esquerda"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h15"/></svg></button>
+            <button class="tb-btn" data-cmd="justifyCenter" type="button" title="Centralizar" aria-label="Centralizar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M6 12h12M5 18h14"/></svg></button>
+            <button class="tb-btn" data-cmd="justifyRight" type="button" title="Alinhar à direita" aria-label="Alinhar à direita"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 12h12M6 18h15"/></svg></button>
+            <button class="tb-btn" data-cmd="justifyFull" type="button" title="Justificar" aria-label="Justificar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+            <button class="tb-btn" data-cmd="outdent" type="button" title="Diminuir recuo" aria-label="Diminuir recuo">⇤</button>
+            <button class="tb-btn" data-cmd="indent" type="button" title="Aumentar recuo" aria-label="Aumentar recuo">⇥</button>
+            <button class="tb-btn tb-btn-texto" data-cmd="subscript" type="button" title="Subscrito" aria-label="Subscrito">x₂</button>
+            <button class="tb-btn tb-btn-texto" data-cmd="superscript" type="button" title="Sobrescrito" aria-label="Sobrescrito">x²</button>
+            <button class="tb-btn" data-cmd="formatBlock:blockquote" type="button" title="Citação" aria-label="Citação">❝</button>
+            <button class="tb-btn tb-btn-texto" data-cmd="formatBlock:pre" type="button" title="Código" aria-label="Código">&lt;/&gt;</button>
+            <button class="tb-btn" data-cmd="checklistTools" type="button" title="Ferramentas das tarefas" aria-label="Ferramentas das tarefas">☑</button>
+            <button class="tb-btn" data-cmd="math" type="button" title="Fórmula" aria-label="Fórmula">∑</button>
+            <button class="tb-btn" data-cmd="mermaid" type="button" title="Diagrama" aria-label="Diagrama">⬢</button>
+            <button class="tb-btn" data-cmd="removeFormat" type="button" title="Limpar formatação" aria-label="Limpar formatação">✕</button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button class="tb-btn tb-note-action" type="button" title="Fixar no topo" aria-label="Fixar no topo" data-click-target="btn-pin">📌</button>
+            <button class="tb-btn tb-note-action" type="button" title="Favoritar" aria-label="Favoritar" data-click-target="btn-favorite">⭐</button>
+            <button class="tb-btn tb-note-action" type="button" title="Senha da nota" aria-label="Senha da nota" data-click-target="btn-lock">🔒</button>
+            <button class="tb-btn tb-note-action" type="button" title="Localizar e substituir" aria-label="Localizar e substituir" data-click-target="btn-find">🔍</button>
+            <button class="tb-btn tb-note-action" type="button" title="Índice da nota" aria-label="Índice da nota" data-click-target="btn-toc">☰</button>
+            <button class="tb-btn tb-note-action" type="button" title="Modo foco" aria-label="Modo foco" data-click-target="btn-focus">🎯</button>
+            <button class="tb-btn tb-note-action" type="button" title="Ouvir a nota" aria-label="Ouvir a nota" data-click-target="btn-speak">🔊</button>
+            <button class="tb-btn tb-note-action" type="button" title="Apresentar como slides" aria-label="Apresentar como slides" data-click-target="btn-slides">📽️</button>
+            <button class="tb-btn tb-note-action" type="button" title="Comparar com outra nota" aria-label="Comparar com outra nota" data-click-target="btn-compare">◫</button>
+            <button class="tb-btn tb-note-action" type="button" title="Versões" aria-label="Versões" data-click-target="btn-versions">🕘</button>
+            <button class="tb-btn tb-note-action" type="button" title="Arquivar / desarquivar" aria-label="Arquivar / desarquivar" data-click-target="btn-archive">📦</button>
+            <button class="tb-btn tb-note-action" type="button" title="Duplicar" aria-label="Duplicar" data-click-target="btn-duplicate">⧉</button>
+            <button class="tb-btn tb-note-action" type="button" title="Mover para outro caderno" aria-label="Mover para outro caderno" data-click-target="btn-move">📂</button>
+            <button class="tb-btn tb-note-action" type="button" title="Salvar como modelo" aria-label="Salvar como modelo" data-click-target="btn-save-template">🧩</button>
+            <button class="tb-btn tb-note-action" type="button" title="Compartilhar" aria-label="Compartilhar" data-click-target="btn-share-note">📤</button>
+            <button class="tb-btn tb-note-action tb-btn-texto" type="button" title="Exportar Markdown (.md)" aria-label="Exportar Markdown (.md)" data-click-target="btn-export">M↓</button>
+            <button class="tb-btn tb-note-action" type="button" title="Exportar PDF / Imprimir" aria-label="Exportar PDF / Imprimir" data-click-target="btn-export-pdf">🖨️</button>
+            <button class="tb-btn tb-note-action proxy-export-menu" type="button" title="Mais exportações…" aria-label="Mais exportações…" data-click-target="btn-export-menu">⬇</button>
+            <button id="menu-toolbar-trash" class="tb-btn tb-note-action tb-danger" type="button" title="Mover para a lixeira" aria-label="Mover para a lixeira" data-click-target="btn-trash">🗑️</button>
+            <button id="menu-toolbar-restore" class="tb-btn tb-note-action hidden" type="button" title="Restaurar da lixeira" aria-label="Restaurar da lixeira" data-click-target="btn-restore">↩</button>
+            <button id="menu-toolbar-delete-forever" class="tb-btn tb-note-action tb-danger hidden tb-btn-texto" type="button" title="Excluir para sempre" aria-label="Excluir para sempre" data-click-target="btn-delete-forever">🗑✕</button>
             <input id="tb-image-file" type="file" accept="image/*" hidden>
             <input id="tb-attach-file" type="file" hidden>
             <input id="tb-ocr-file" type="file" accept="image/*" hidden>
@@ -620,7 +613,7 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="firebase-config.js"></script>
-  <script src="app.js?v=2026-12-19-5"></script>
+  <script src="app.js?v=2026-12-21-1"></script>
 
 <script>
 /* Barrinha horizontal visível embaixo da fileira de formatação, igual

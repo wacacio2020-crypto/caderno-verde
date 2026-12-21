@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-19-5';
+const APP_VERSION = '2026-12-21-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -2257,10 +2257,22 @@ function renderEditor() {
   updateWordStats();
   updateEditorFlagButtons(n);
   $('#btn-archive').textContent = n.isArchived ? '📦 Arquivada — Desarquivar' : '📦 Arquivar';
+  const tbArchive = document.querySelector('.toolbar > button[data-click-target="btn-archive"]');
+  if (tbArchive) {
+    tbArchive.title = n.isArchived ? 'Arquivada — desarquivar' : 'Arquivar';
+    tbArchive.setAttribute('aria-label', tbArchive.title);
+    tbArchive.classList.toggle('active', !!n.isArchived);
+  }
   const lockBtn = $('#btn-lock');
   lockBtn.textContent = n.isLocked ? '🔓' : '🔒';
   lockBtn.title = n.isLocked ? 'Remover a senha da nota' : 'Proteger com senha';
   lockBtn.setAttribute('aria-label', lockBtn.title);
+  const tbLock = document.querySelector('.toolbar > button[data-click-target="btn-lock"]');
+  if (tbLock) {
+    tbLock.textContent = n.isLocked ? '🔓' : '🔒';
+    tbLock.title = lockBtn.title;
+    tbLock.setAttribute('aria-label', lockBtn.title);
+  }
   const details = $('#note-details');
   // No celular os detalhes nascem fechados: abertos comiam metade da tela.
   if (details && !keepTyping) details.open = window.innerWidth > 900 && !!(n.recurrence || n.reminderAt || n.wordGoal);
@@ -2270,7 +2282,7 @@ function renderEditor() {
   if (proxyTrash) proxyTrash.classList.toggle('hidden', trashed);
   $('#btn-restore').classList.toggle('hidden', !trashed);
   $('#btn-delete-forever').classList.toggle('hidden', !trashed);
-  // Os mesmos estados valem para os atalhos dentro do ··· Mais da barra.
+  // Os mesmos estados valem para os atalhos na fileira da barra.
   const tbTrash = $('#menu-toolbar-trash');
   if (tbTrash) tbTrash.classList.toggle('hidden', trashed);
   const tbRestore = $('#menu-toolbar-restore');
@@ -2283,7 +2295,7 @@ function renderEditor() {
   $('#btn-export-pdf').disabled = trashed;
   const exportTrigger = $('#btn-export-dropdown');
   if (exportTrigger) exportTrigger.disabled = trashed;
-  $$('#menu-toolbar-more [data-click-target]').forEach((proxy) => {
+  $$('.toolbar > button[data-click-target]').forEach((proxy) => {
     const target = document.getElementById(proxy.dataset.clickTarget);
     if (target) proxy.disabled = !!target.disabled;
   });
@@ -3233,7 +3245,7 @@ async function toggleAudioRecording(btn) {
   if (mediaRecorder && mediaRecorder.state === 'recording') {
     if (audioRecognition) { try { audioRecognition.stop(); } catch (e) {} }
     mediaRecorder.stop();
-    btn.classList.remove('recording'); btn.textContent = '🎙️ Gravar áudio'; btn.title = 'Gravar áudio'; btn.setAttribute('aria-label', 'Gravar áudio');
+    btn.classList.remove('recording'); btn.textContent = '🎙️'; btn.title = 'Gravar áudio'; btn.setAttribute('aria-label', 'Gravar áudio');
     return;
   }
   try {
@@ -3292,7 +3304,7 @@ async function toggleAudioRecording(btn) {
       } catch (e) { audioRecognition = null; }
     }
     mediaRecorder.start();
-    btn.classList.add('recording'); btn.textContent = '⏹️ Parar gravação'; btn.title = 'Parar gravação'; btn.setAttribute('aria-label', 'Parar gravação');
+    btn.classList.add('recording'); btn.textContent = '⏹️'; btn.title = 'Parar gravação'; btn.setAttribute('aria-label', 'Parar gravação');
     toast(audioRecognition ? 'Gravando áudio e escrevendo o texto junto… toque de novo para parar.' : 'Gravando áudio… (este navegador não transcreve; vai só o áudio). Toque de novo para parar.');
   } catch (e) {
     toast('Não foi possível acessar o microfone. Verifique a permissão do navegador.');
@@ -3505,6 +3517,16 @@ function bindEvents() {
       if (typeof refreshTextSize === 'function') refreshTextSize();
     }
   });
+  // Guarda a seleção atual antes de abrir um painel (fórmula, link,
+  // tabela): sem isto o clique nesses botões morria com erro e nada
+  // abria. Se a seleção já saiu do editor (clique no botão), mantém a
+  // última guardada pelo selectionchange.
+  function captureSelection() {
+    const s = window.getSelection();
+    if (s && s.rangeCount && ed.contains(s.anchorNode)) {
+      savedRange = s.getRangeAt(0).cloneRange();
+    }
+  }
   function restoreSelection() {
     ed.focus();
     if (savedRange) {
@@ -4932,11 +4954,10 @@ function updateReadModeUi() {
   // Etiquetas/prioridade/vencimento continuam visíveis no modo leitura,
   // mas sem aceitar edição (nem por teclado).
   $$('#view-editor .editor-meta, #view-editor .note-details-grid').forEach((el) => { el.inert = readMode; });
-  // Barra igual à do NotaViva: em leitura a formatação trava (ícones,
-  // tamanho da letra e itens de formatação/inserir do menu), mas o
-  // botão ··· Mais continua abrindo com as ações da nota.
-  $$('.toolbar > button.tb-btn, .toolbar > select.tb-text-size').forEach((el) => { el.disabled = readMode; });
-  $$('#menu-toolbar-more .dropdown-item:not(.tb-note-action), #menu-toolbar-more input[type="color"]')
+  // Em leitura a formatação trava (ícones de formatar/inserir, tamanho
+  // da letra e cores), mas as ações da nota na fileira continuam
+  // clicáveis, como já era quando moravam no ··· Mais.
+  $$('.toolbar > button.tb-btn:not(.tb-note-action), .toolbar > select.tb-text-size, .toolbar > input[type="color"]')
     .forEach((el) => { el.disabled = readMode; });
 }
 let focusMode = false;
@@ -5778,6 +5799,15 @@ function updateEditorFlagButtons(n) {
     pin.setAttribute('aria-pressed', String(!!n.isPinned));
     pin.classList.toggle('active', !!n.isPinned);
   }
+  // Os atalhos na fileira de formatação mostram o mesmo estado.
+  [['btn-pin', !!n.isPinned, pin && pin.title], ['btn-favorite', !!n.isFavorite, fav && fav.title]]
+    .forEach(([target, on, title]) => {
+      const proxy = document.querySelector('.toolbar > button[data-click-target="' + target + '"]');
+      if (!proxy) return;
+      proxy.classList.toggle('active', on);
+      proxy.setAttribute('aria-pressed', String(on));
+      if (title) { proxy.title = title; proxy.setAttribute('aria-label', title); }
+    });
 }
 /* Menu suspenso por cima de tudo: posição fixa calculada a partir do
  * botão, presa dentro da tela. Antes ele era absoluto dentro da área
@@ -5900,6 +5930,14 @@ function initButtonLayout() {
     toast('Arraste as notas pela alça ⋮⋮ ou use as setinhas ▲▼ para mudar a ordem.');
   });
 
+  // Atalhos das ações da nota na fileira de formatação (sem menu
+  // vertical): clicar no íconezinho clica no botão de verdade.
+  $$('.toolbar > button[data-click-target]').forEach((proxy) => {
+    proxy.addEventListener('click', () => {
+      const target = document.getElementById(proxy.dataset.clickTarget);
+      if (target && !proxy.disabled) target.click();
+    });
+  });
   $$('[data-menu-button]').forEach((trigger) => {
     const panel = document.getElementById(trigger.dataset.menuButton);
     if (!panel) return;
@@ -7899,7 +7937,7 @@ function toggleDictation(btn) {
   rec.continuous = true;
   rec.interimResults = false;
   dictation = rec;
-  if (btn) { btn.classList.add('recording'); btn.textContent = '⏹️ Parar ditado'; }
+  if (btn) { btn.classList.add('recording'); btn.textContent = '⏹️'; btn.title = 'Parar ditado'; btn.setAttribute('aria-label', 'Parar ditado'); }
   toast('🎤 Ditando… fale e o texto entra na nota. Toque de novo para parar.');
   rec.onresult = (event) => {
     let text = '';
@@ -7918,7 +7956,7 @@ function toggleDictation(btn) {
   };
   rec.onend = () => {
     dictation = null;
-    if (btn) { btn.classList.remove('recording'); btn.textContent = '🎤 Ditar'; }
+    if (btn) { btn.classList.remove('recording'); btn.textContent = '🎤'; btn.title = 'Ditar por voz'; btn.setAttribute('aria-label', 'Ditar por voz'); }
   };
   try { rec.start(); } catch (e) { dictation = null; }
 }
@@ -13938,7 +13976,7 @@ function toolbarScrollState(scrollLeft, clientWidth, scrollWidth) {
 }
 function initToolbarScroll() {
   const wrap = document.querySelector('.toolbar-wrap');
-  // A fileira inteira rola (essencial + Inserir + Mais + restante),
+  // A fileira inteira rola (todos os grupos, sem menu vertical),
   // não só o grupo essencial: é a barra toda, espírito NotaViva.
   const bar = wrap && wrap.querySelector('.toolbar');
   if (!wrap || !bar) return;
@@ -13976,7 +14014,7 @@ function initToolbarScroll() {
   // Roda do mouse sobre a barra rola de lado (só quando há para onde ir;
   // no fim da barra a roda volta a rolar a página normalmente).
   bar.addEventListener('wheel', (e) => {
-    // Menu ··· Mais aberto e seletor de letra rolam no próprio eixo.
+    // Seletor de letra e cores rolam no próprio eixo.
     if (e.target.closest && e.target.closest('.dropdown-menu, select, input')) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1;
     const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
@@ -13992,7 +14030,7 @@ function initToolbarScroll() {
   let suppressClick = false;
   bar.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'touch' || e.button !== 0) return; // dedo rola nativo
-    // Seletor de letra, cores e itens de menu aberto não arrastam:
+    // Seletor de letra e cores não arrastam:
     // o clique neles tem que funcionar direto.
     if (e.target.closest && e.target.closest('select, input, .dropdown-menu')) return;
     drag = { x: e.clientX, left: bar.scrollLeft, moved: false, id: e.pointerId };
@@ -14003,7 +14041,7 @@ function initToolbarScroll() {
     if (!drag.moved && Math.abs(dx) > 5) {
       drag.moved = true;
       bar.classList.add('tb-dragging');
-      // Menu aberto não acompanha o arrastar: fecha, sem poluição.
+      // Menu aberto (outros da tela) não acompanha o arrastar: fecha.
       if (typeof closeDropdownMenus === 'function') closeDropdownMenus();
       try { bar.setPointerCapture(e.pointerId); } catch (err) {}
     }
