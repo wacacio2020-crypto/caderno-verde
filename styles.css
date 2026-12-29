@@ -2747,10 +2747,14 @@ body.simple-mode .toolbar > button[data-click-target="btn-export-menu"] {
    e visível de verdade: busca -> botões ~16px, botões -> Mais
    recentes 22px, Mais recentes -> Tarefas/lista 16px. Só
    espaçamento: função, ordem e cores (tema ativo) intactas. */
-.filter-chips { padding-top: 8px; padding-bottom: 22px; }
-.list-controls { padding-bottom: 16px; }
+/* Reforço 2026-12-29-4 (print dele: os três botões continuavam
+   "agarrados" no Mais recentes): respiro maior e com seletor forte
+   (#filter-chips / filho direto da coluna) para nenhuma regra
+   anterior achatar o espaçamento. Botões -> Mais recentes ~38px. */
+#filter-chips { padding-top: 10px; padding-bottom: 26px; }
+.list-pane > .list-controls { margin-top: 12px; padding-bottom: 16px; }
 @media (max-width: 900px) {
   /* No celular o seletor mora no menu ⋯: o respiro vale entre a
      busca, os botões e "Tarefas desta lista" logo abaixo. */
-  .filter-chips { padding-top: 6px; padding-bottom: 18px; }
+  #filter-chips { padding-top: 8px; padding-bottom: 22px; }
 }
