@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-29-2';
+const APP_VERSION = '2026-12-29-3';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -85,7 +85,18 @@ function showQuotaWarning(msg) {
   t.style.pointerEvents = 'auto';
   t.prepend(x);
 }
+/* Chaves grandes que moram na gaveta maior (IndexedDB, ver store.js). */
+const GAVETA_KEYS = ['caderno-verde-local-v1', 'caderno-verde-versions-v1',
+  'caderno-verde-draft-v1', 'caderno-verde-templates-v1', 'caderno-verde-scratchpad-v1'];
+window.__gavetaStoreError = function () {
+  showQuotaWarning('⚠️ Não coube salvar neste aparelho (armazenamento cheio). ' +
+    'Faça um backup e libere espaço — o que você digitou pode se perder ao fechar.');
+};
 function safeSetItem(key, value, what) {
+  if (window.CvStore && GAVETA_KEYS.includes(key)) {
+    try { CvStore.set(key, value); quotaWarnClosed = false; return true; }
+    catch (e) { console.error('Não foi possível gravar ' + (what || key) + ':', e); return false; }
+  }
   try {
     localStorage.setItem(key, value);
     quotaWarnClosed = false;
@@ -94,8 +105,13 @@ function safeSetItem(key, value, what) {
     console.error('Não foi possível gravar ' + (what || key) + ':', e);
     if (Date.now() - lastQuotaWarnAt > 30000) {
       lastQuotaWarnAt = Date.now();
-      showQuotaWarning('⚠️ Não coube salvar ' + (what || 'os dados') + ' neste aparelho (armazenamento cheio). ' +
-        'Faça um backup e libere espaço — o que você digitou pode se perder ao fechar.');
+      if (window.CvStore && CvStore.usingIdb && CvStore.hasOldCopy()) {
+        showQuotaWarning('⚠️ Suas notas já estão na gaveta maior, mas a cópia antiga ainda ocupa o espaço dividido. ' +
+          'Confira as notas e toque em “Apagar cópia antiga e liberar espaço” nas Configurações.');
+      } else {
+        showQuotaWarning('⚠️ Não coube salvar ' + (what || 'os dados') + ' neste aparelho (armazenamento cheio). ' +
+          'Faça um backup e libere espaço — o que você digitou pode se perder ao fechar.');
+      }
     }
     return false;
   }
@@ -237,12 +253,12 @@ function writeDraft() {
   }), 'o rascunho de emergência');
 }
 function readDraft() {
-  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { return null; }
+  try { return JSON.parse(CvStore.get(DRAFT_KEY) || 'null'); } catch (e) { return null; }
 }
 function clearDraft(noteId) {
   const d = readDraft();
   if (d && (!noteId || d.noteId === noteId)) {
-    try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+    try { CvStore.remove(DRAFT_KEY); } catch (e) {}
   }
 }
 
@@ -777,7 +793,7 @@ async function testBiometricHere() {
 /* ---------------- armazenamento local ---------------- */
 function loadLocal() {
   try {
-    const raw = localStorage.getItem(LOCAL_KEY);
+    const raw = CvStore.get(LOCAL_KEY);
     if (!raw) return { notebooks: [], notes: [] };
     const data = JSON.parse(raw);
     return { notebooks: (data.notebooks || []).map(normalizeNotebook), notes: (data.notes || []).map(normalizeNote) };
@@ -791,7 +807,7 @@ function persist() {
   // No modo nuvem, cada escrita vai direto ao Firestore (saveDoc/deleteDoc).
 }
 function loadVersions() {
-  try { return JSON.parse(localStorage.getItem(VERSIONS_KEY) || '{}'); } catch (e) { return {}; }
+  try { return JSON.parse(CvStore.get(VERSIONS_KEY) || '{}'); } catch (e) { return {}; }
 }
 function saveVersions(map) {
   safeSetItem(VERSIONS_KEY, JSON.stringify(map), 'o histórico de versões');
@@ -3359,7 +3375,17 @@ function openSettingsModal() {
     state.settings.backupDays = Array.from(wrap.querySelector('#m-set-days').selectedOptions).map((o) => parseInt(o.value, 10));
     saveSettings(); closeModal(); toast('Configurações salvas.');
   });
-  wrap.appendChild(pinSection); wrap.appendChild(backupBtn); wrap.appendChild(emailBtn); wrap.appendChild(saveBtn);
+  const gavetaBtn = document.createElement('button'); gavetaBtn.type = 'button'; gavetaBtn.className = 'btn-ghost';
+  gavetaBtn.textContent = '🧹 Apagar cópia antiga e liberar espaço';
+  gavetaBtn.title = 'Depois de conferir as notas na gaveta maior';
+  gavetaBtn.addEventListener('click', () => {
+    if (!window.CvStore || !CvStore.hasOldCopy()) { toast('Não há cópia antiga para apagar neste aparelho.'); return; }
+    if (!confirm('Suas notas já estão na gaveta maior. Apagar a cópia antiga deste aparelho e liberar espaço? Faça isso só depois de conferir que as notas estão todas aqui.')) return;
+    toast(CvStore.removeOldCopy()
+      ? 'Cópia antiga apagada e espaço liberado. Suas notas continuam na gaveta maior.'
+      : 'Não consegui apagar a cópia antiga agora. Nada foi apagado.');
+  });
+  wrap.appendChild(pinSection); wrap.appendChild(backupBtn); wrap.appendChild(emailBtn); wrap.appendChild(gavetaBtn); wrap.appendChild(saveBtn);
   appendSettingsExtras(wrap);
   openModal('Configurações', wrap, true);
 }
@@ -5599,7 +5625,7 @@ async function noteFromClipboard() {
 
 /* ---------------- modelos pessoais (sincronizam na nuvem) ---------------- */
 let personalTemplates = (() => {
-  try { return JSON.parse(localStorage.getItem(TEMPLATES_KEY) || '[]'); } catch (e) { return []; }
+  try { return JSON.parse(CvStore.get(TEMPLATES_KEY) || '[]'); } catch (e) { return []; }
 })();
 function savePersonalTemplatesLocal() {
   safeSetItem(TEMPLATES_KEY, JSON.stringify(personalTemplates), 'os modelos pessoais');
@@ -7708,7 +7734,7 @@ let scratchTimer = null;
 function loadScratchpadLocal() {
   const el = $('#scratchpad');
   if (!el) return;
-  try { el.value = localStorage.getItem(SCRATCH_KEY) || ''; } catch (e) {}
+  try { el.value = CvStore.get(SCRATCH_KEY) || ''; } catch (e) {}
 }
 function subscribeScratchpadCloud() {
   if (state.mode !== 'cloud' || !db || !state.user) return;
@@ -12101,6 +12127,7 @@ function initRound4Menu() {
 /* ---------------- modo local: aviso antes de estourar a cota ---------------- */
 let localQuotaWarned = false;
 function checkLocalQuota() {
+  if (window.CvStore && CvStore.usingIdb) return; // notas na gaveta maior
   if (state.mode !== 'local' || localQuotaWarned) return;
   try {
     let used = 0;
