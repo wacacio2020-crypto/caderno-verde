@@ -2753,8 +2753,24 @@ body.simple-mode .toolbar > button[data-click-target="btn-export-menu"] {
    anterior achatar o espaçamento. Botões -> Mais recentes ~38px. */
 #filter-chips { padding-top: 10px; padding-bottom: 26px; }
 .list-pane > .list-controls { margin-top: 12px; padding-bottom: 16px; }
+/* Alinhamento harmonioso 2026-12-29-5 (prints dele: "o botao mais
+   recente esta desalinhado, ele tem que esticar mais para a
+   esquerda" e, do lado direito, a fileira de filtros terminava
+   antes da borda): busca, filtros e seletor com a mesma largura
+   útil (16px de cada lado). O símbolo ↕ empurrava o seletor para
+   a direita, então sai da frente e o seletor estica de ponta a
+   ponta; os botões de filtro crescem para preencher a fileira até
+   a borda direita, sem deformar o texto. Respiro vertical da -4
+   mantido. */
+#filter-chips { padding-left: 16px; padding-right: 16px; }
+#filter-chips .filter-chip { flex: 1 1 auto; text-align: center; }
+.list-pane > .list-controls { padding-left: 16px; padding-right: 16px; }
+.list-pane .sort-control { gap: 0; }
+.list-pane .sort-control > span { display: none; }
+.list-pane .sort-control select { width: 100%; }
 @media (max-width: 900px) {
   /* No celular o seletor mora no menu ⋯: o respiro vale entre a
      busca, os botões e "Tarefas desta lista" logo abaixo. */
-  #filter-chips { padding-top: 8px; padding-bottom: 22px; }
+  #filter-chips { padding-top: 8px; padding-bottom: 22px; padding-left: 12px; padding-right: 12px; }
+  .list-pane > .list-controls { padding-left: 12px; padding-right: 12px; }
 }
