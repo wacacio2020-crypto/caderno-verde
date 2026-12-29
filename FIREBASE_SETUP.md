@@ -66,10 +66,12 @@ const firebaseConfig = {
 
 4. Abra o arquivo `firebase-config.js` desta pasta e substitua os valores
    de exemplo (`SUA_API_KEY`, `SEU_PROJETO` etc.) pelos valores copiados.
-5. No mesmo arquivo, coloque o seu e-mail Google em `ALLOWED_EMAILS`:
+5. No mesmo arquivo, a conta dona fica em `ALLOWED_EMAIL_HASHES` só como
+   impressão digital (SHA-256) do e-mail, sem o endereço escrito
+   (privacidade):
 
 ```js
-const ALLOWED_EMAILS = ["voce@gmail.com"];
+const ALLOWED_EMAIL_HASHES = ["<impressão digital SHA-256 do seu e-mail>"];
 ```
 
 6. Suba os arquivos para o GitHub (veja o README) e publique no
@@ -95,8 +97,8 @@ const ALLOWED_EMAILS = ["voce@gmail.com"];
 - **Notas não aparecem em outro aparelho:** confira se entrou com o
   **mesmo** e-mail Google nos dois aparelhos e se as regras do passo 4
   foram publicadas.
-- **“Este e-mail não está autorizado”:** o e-mail não está em
-  `ALLOWED_EMAILS` em `firebase-config.js`. Adicione-o e publique de novo.
+- **“Este e-mail não está autorizado”:** a impressão digital do e-mail
+  não está em `ALLOWED_EMAIL_HASHES` em `firebase-config.js`.
 - **Modo local:** se o Firebase não estiver configurado, o app funciona
   mesmo assim, salvando as notas só neste navegador. O aviso na tela de
   login informa isso claramente.
@@ -104,7 +106,8 @@ const ALLOWED_EMAILS = ["voce@gmail.com"];
 ## Travar as regras no seu e-mail (recomendado)
 
 O arquivo `firestore.rules` desta pasta foi atualizado para aceitar
-**somente** a sua conta (`wacacio2020@gmail.com`, e-mail verificado) e
+**somente** a sua conta (guardada só como impressão digital SHA-256,
+com e-mail verificado) e
 somente na sua própria pasta de dados. Antes, qualquer conta Google
 podia criar dados no seu projeto (na pasta dela, sem ver suas notas),
 consumindo a sua cota gratuita.

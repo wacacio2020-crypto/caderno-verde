@@ -10,12 +10,13 @@
    3. Crie um banco Firestore (modo de produção) e publique firestore.rules
    4. Em Project settings > Your apps > Web, copie a configuração e cole
       abaixo, substituindo os valores "SUA_..." pelos seus.
-   5. Coloque o seu e-mail Google em ALLOWED_EMAILS para que só você entre.
+   5. A conta dona fica em ALLOWED_EMAIL_HASHES só como impressão
+      digital (SHA-256), sem o e-mail escrito (privacidade).
    ========================================================================== */
 
-// Coloque aqui o seu e-mail Google. Só os e-mails desta lista entram.
-// Deixe vazio [] para permitir qualquer conta Google autenticada (não recomendado).
-const ALLOWED_EMAILS = ["wacacio2020@gmail.com"];
+// Conta dona: só a impressão digital (SHA-256) do e-mail Google,
+// sem o endereço escrito no código público. Só essa conta entra.
+const ALLOWED_EMAIL_HASHES = ["9d2d3d5a3a5b9ad7aabaf3b2d273c81418dc28e3da4ee28fd26d75729b10903e"];
 
 // Configuração do Firebase do projeto caderno-verde-muse-333fa.
 const FIREBASE_CONFIG = {
@@ -29,7 +30,7 @@ const FIREBASE_CONFIG = {
 
 // Não edite abaixo desta linha: o app lê estas constantes.
 window.CADERNO_VERDE_CONFIG = {
-  ALLOWED_EMAILS: ALLOWED_EMAILS,
+  ALLOWED_EMAIL_HASHES: ALLOWED_EMAIL_HASHES,
   FIREBASE_CONFIG: FIREBASE_CONFIG,
   // O Firebase só é considerado configurado quando a apiKey foi trocada.
   CONFIGURED: FIREBASE_CONFIG.apiKey !== "SUA_API_KEY" &&

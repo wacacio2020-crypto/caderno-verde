@@ -1,10 +1,14 @@
 rules_version = '2';
 
 // Caderno Verde — Regras do Firestore (versão travada no dono)
-// Só a conta do dono (e-mail confirmado abaixo) lê e escreve, e somente
+// Só a conta do dono (impressão digital abaixo) lê e escreve, e somente
 // nos PRÓPRIOS dados, dentro de /users/{userId}/...
 // Sem login, ninguém lê nem escreve nada. Outras contas Google também
 // não conseguem criar dados neste projeto (não consomem a cota do dono).
+//
+// Privacidade: a conta dona está só como impressão digital (SHA-256),
+// sem o e-mail escrito. Não cole esta cópia no console do Firebase sem
+// testar antes no simulador de regras.
 //
 // ATENÇÃO: este arquivo só vale depois de colado e publicado no Console
 // do Firebase (Firestore > Regras > Publish). Veja o passo a passo e
@@ -15,7 +19,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isOwner() {
       return request.auth != null
-        && request.auth.token.email == 'wacacio2020@gmail.com'
+        && hashing.sha256(request.auth.token.email).toHexString().lower() == '9d2d3d5a3a5b9ad7aabaf3b2d273c81418dc28e3da4ee28fd26d75729b10903e'
         && request.auth.token.email_verified == true;
     }
     // Dados do dono, e somente na pasta dele.

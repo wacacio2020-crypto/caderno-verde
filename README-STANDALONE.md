@@ -96,8 +96,8 @@ FIREBASE_SETUP.md   # Passo a passo para ativar login Google + Firestore
 
 Siga o passo a passo em **FIREBASE_SETUP.md**: criar o projeto no
 Firebase, ativar o login Google, criar o Firestore, publicar as regras e
-colar a configuração em `firebase-config.js`. Também coloque o seu e-mail
-em `ALLOWED_EMAILS` nesse arquivo.
+colar a configuração em `firebase-config.js`. A conta dona fica nesse
+arquivo só como impressão digital (SHA-256), sem o e-mail escrito.
 
 ## Como rodar localmente (teste)
 

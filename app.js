@@ -9,11 +9,11 @@
  * Nenhuma dependência do Muse aqui: só JS puro + Firebase via CDN.
  * As constantes do Firebase vêm de window.CADERNO_VERDE_CONFIG
  * (firebase-config.js) e são lidas aqui com nomes próprios (FB_CONFIG,
- * FB_ALLOWED_EMAILS) para não colidir com as do arquivo de configuração.
+ * FB_ALLOWED_HASHES) para não colidir com as do arquivo de configuração.
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-29-1';
+const APP_VERSION = '2026-12-29-2';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -118,9 +118,50 @@ function loadScript(src) {
   return loadedScripts[src];
 }
 
+
+/* Conta dona: guardada só como impressão digital (SHA-256), sem o e-mail
+ * escrito no código público (privacidade, 2026-12-29). Mesmo padrão do
+ * Meu Caderno/Anotaí: compara a impressão do e-mail que entrou. */
+function sha256Hex(text) {
+  var K = [], H = [], n = 2, found = 0, i, j;
+  function frac(x) { return ((x - Math.floor(x)) * 4294967296) | 0; }
+  while (found < 64) {
+    for (i = 2; i * i <= n; i++) if (n % i === 0) break;
+    if (i * i > n) {
+      if (found < 8) H[found] = frac(Math.pow(n, 1 / 2));
+      K[found++] = frac(Math.pow(n, 1 / 3));
+    }
+    n++;
+  }
+  var bytes = Array.from(new TextEncoder().encode(text)), bits = bytes.length * 8;
+  bytes.push(128);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (i = 7; i >= 0; i--) bytes.push(Math.floor(bits / Math.pow(2, i * 8)) % 256);
+  function rot(x, r) { return (x >>> r) | (x << (32 - r)); }
+  for (var o = 0; o < bytes.length; o += 64) {
+    var w = [], v = H.slice();
+    for (i = 0; i < 64; i++) {
+      j = o + i * 4;
+      w[i] = i < 16
+        ? (bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]
+        : (w[i - 16] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >>> 3)) +
+           w[i - 7] + (rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >>> 10))) | 0;
+      var t1 = (v[7] + (rot(v[4], 6) ^ rot(v[4], 11) ^ rot(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[i] + w[i]) | 0;
+      var t2 = ((rot(v[0], 2) ^ rot(v[0], 13) ^ rot(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]))) | 0;
+      v.pop(); v.unshift((t1 + t2) | 0); v[4] = (v[4] + t1) | 0;
+    }
+    for (i = 0; i < 8; i++) H[i] = (H[i] + v[i]) | 0;
+  }
+  return H.map(function (x) { return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
+}
+
 const CFG = (window.CADERNO_VERDE_CONFIG || {});
 const FB_CONFIG = CFG.FIREBASE_CONFIG || {};
-const FB_ALLOWED_EMAILS = (CFG.ALLOWED_EMAILS || []).map((e) => String(e).toLowerCase());
+/* Impressões digitais das contas autorizadas. ALLOWED_EMAILS (formato
+ * antigo, usado só pelo server.js via variável de ambiente) é convertido
+ * para impressão na hora, sem guardar o endereço. */
+const FB_ALLOWED_HASHES = (CFG.ALLOWED_EMAIL_HASHES || []).map((h) => String(h).toLowerCase())
+  .concat((CFG.ALLOWED_EMAILS || []).map((e) => sha256Hex(String(e).trim().toLowerCase())));
 const FIREBASE_READY = !!CFG.CONFIGURED && typeof firebase !== 'undefined' && FB_CONFIG.apiKey;
 const NOTEBOOK_COLORS = ['#00a82d', '#2563eb', '#7c3aed', '#db2777', '#d97706', '#0891b2', '#dc2626', '#4d7c0f'];
 const NOTEBOOK_ICONS = ['📗', '📘', '📙', '📕', '💼', '🏠', '📚', '💡', '✈️', '💰', '❤️', '🛒'];
@@ -927,11 +968,11 @@ function registerServiceWorker() {
 function emailAllowed(email) {
   // Falha fechado: sem e-mail autorizado configurado, ninguém entra.
   // (Antes, lista vazia liberava qualquer conta Google.)
-  if (!FB_ALLOWED_EMAILS.length) return false;
-  return FB_ALLOWED_EMAILS.includes(String(email || '').toLowerCase());
+  if (!FB_ALLOWED_HASHES.length) return false;
+  return FB_ALLOWED_HASHES.includes(sha256Hex(String(email || '').trim().toLowerCase()));
 }
 function emailDeniedMessage() {
-  return FB_ALLOWED_EMAILS.length
+  return FB_ALLOWED_HASHES.length
     ? 'Este e-mail não está autorizado a abrir o Caderno Verde.'
     : 'O Caderno Verde ainda não tem nenhum e-mail autorizado configurado, então o login está fechado por segurança. Configure o e-mail do dono e tente de novo.';
 }
@@ -15360,7 +15401,7 @@ function ponteStartAuthWatch() {
   ponteBackend().onAuth(async (user) => {
     if (user) {
       const email = String(user.email || '').toLowerCase();
-      if (!FB_ALLOWED_EMAILS.includes(email)) {
+      if (!emailAllowed(email)) {
         try { await ponteBackend().signOut(); } catch (e) {}
         ponteState.user = null;
         toast('⚠️ A ponte só aceita a sua conta Google. Desconectei a conta diferente sem sincronizar nada.');
@@ -15443,7 +15484,7 @@ async function ponteHandleRedirectReturn() {
       return;
     }
     const email = String(user.email || '').toLowerCase();
-    if (!FB_ALLOWED_EMAILS.includes(email)) {
+    if (!emailAllowed(email)) {
       try { await backend.signOut(); } catch (e) {}
       ponteState.user = null;
       queueGoogleRedirectNotice('ponte', false,
