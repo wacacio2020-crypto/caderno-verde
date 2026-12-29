@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-21-4';
+const APP_VERSION = '2026-12-29-1';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -71,15 +71,30 @@ function toast(msg, actionLabel, actionFn, ms) {
 /* Grava no localStorage avisando quando não couber (nada de falha silenciosa).
  * O aviso aparece no máximo 1 vez a cada 30 segundos para não virar spam. */
 let lastQuotaWarnAt = 0;
+let quotaWarnClosed = false;
+/* Aviso de espaço cheio: fica na tela até tocar no ✕ (à esquerda). */
+function showQuotaWarning(msg) {
+  if (quotaWarnClosed) return;
+  toast(msg, null, null, 3600000);
+  const t = $('#toast'); if (!t) return;
+  const x = document.createElement('button');
+  x.type = 'button'; x.textContent = '✕'; x.title = 'Fechar';
+  x.setAttribute('aria-label', 'Fechar aviso');
+  x.style.cssText = 'order:-1;flex:none;background:transparent;border:0;color:inherit;font-size:20px;cursor:pointer;padding:2px 6px;pointer-events:auto';
+  x.addEventListener('click', () => { quotaWarnClosed = true; clearTimeout(toastTimer); t.classList.add('hidden'); });
+  t.style.pointerEvents = 'auto';
+  t.prepend(x);
+}
 function safeSetItem(key, value, what) {
   try {
     localStorage.setItem(key, value);
+    quotaWarnClosed = false;
     return true;
   } catch (e) {
     console.error('Não foi possível gravar ' + (what || key) + ':', e);
     if (Date.now() - lastQuotaWarnAt > 30000) {
       lastQuotaWarnAt = Date.now();
-      toast('⚠️ Não coube salvar ' + (what || 'os dados') + ' neste aparelho (armazenamento cheio). ' +
+      showQuotaWarning('⚠️ Não coube salvar ' + (what || 'os dados') + ' neste aparelho (armazenamento cheio). ' +
         'Faça um backup e libere espaço — o que você digitou pode se perder ao fechar.');
     }
     return false;
