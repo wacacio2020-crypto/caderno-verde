@@ -14,7 +14,7 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=2026-12-29-5">
+  <link rel="stylesheet" href="styles.css?v=2026-12-29-6">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -245,7 +245,7 @@
         </label>
       </div>
       <div id="list-progress" class="list-progress hidden"></div>
-      <div id="batch-bar" class="batch-bar hidden">
+      <div id="batch-bar" class="batch-bar">
         <span id="batch-count" role="status">0 selecionadas</span>
         <button id="btn-batch-fav" class="btn-ghost btn-small" type="button">⭐ Favoritar</button>
         <button id="btn-batch-move" class="btn-ghost btn-small" type="button">📂 Mover</button>
@@ -253,6 +253,7 @@
         <button id="btn-batch-merge" class="btn-ghost btn-small" type="button">🧩 Juntar</button>
         <button id="btn-batch-zip" class="btn-ghost btn-small" type="button">⬇ ZIP</button>
         <button id="btn-batch-trash" class="btn-danger btn-small" type="button">🗑️ Excluir</button>
+        <button id="btn-delete-all-notes" class="btn-danger btn-small" type="button" title="Mover todas as notas para a lixeira">Excluir todas as notas</button>
         <button id="btn-batch-cancel" class="btn-ghost btn-small" type="button">✕ Cancelar</button>
       </div>
       <div id="kanban-toggle" class="kanban-toggle hidden" role="group" aria-label="Agrupar Kanban por">
@@ -617,8 +618,8 @@
   <script src="firebase-config.js"></script>
   <!-- Gaveta maior: o app só roda depois que store.js abre o IndexedDB e
        copia as notas do localStorage (a cópia antiga fica). -->
-  <script type="text/cv-boot" src="app.js?v=2026-12-29-5"></script>
-  <script src="store.js?v=2026-12-29-5"></script>
+  <script type="text/cv-boot" src="app.js?v=2026-12-29-6"></script>
+  <script src="store.js?v=2026-12-29-6"></script>
 
 <script>
 /* Barrinha horizontal visível embaixo da fileira de formatação, igual

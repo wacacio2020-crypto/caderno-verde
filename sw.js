@@ -11,7 +11,7 @@
  */
 'use strict';
 /* Versão única do app: troque SÓ este carimbo a cada publicação. */
-const APP_VERSION = '2026-12-29-5';
+const APP_VERSION = '2026-12-29-6';
 const CACHE_NAME = 'caderno-verde-' + APP_VERSION;
 const DRIVE_CACHE_NAME = 'caderno-verde-drive-files-v1';
 const RUNTIME_CACHE = 'caderno-verde-cdn-v1';
@@ -19,9 +19,9 @@ const CDN_MAX_ENTRIES = 60; // limite simples do cache de bibliotecas
 const ASSETS = [
   './',
   'index.html',
-  'styles.css?v=2026-12-29-5',
-  'app.js?v=2026-12-29-5',
-  'store.js?v=2026-12-29-5',
+  'styles.css?v=2026-12-29-6',
+  'app.js?v=2026-12-29-6',
+  'store.js?v=2026-12-29-6',
   'firebase-config.js',
   'manifest.webmanifest',
   'icon.svg',

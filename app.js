@@ -13,7 +13,7 @@
  */
 'use strict';
 /* Versão do app: igual ao APP_VERSION do sw.js e ao ?v= do index.html. */
-const APP_VERSION = '2026-12-29-5';
+const APP_VERSION = '2026-12-29-6';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s) => document.querySelector(s);
@@ -2179,7 +2179,7 @@ function renderList() {
   const bar = $('#batch-bar');
   if (bar) {
     const selCount = state.selectedIds.length;
-    bar.classList.toggle('hidden', !(state.selectMode && selCount > 0));
+    bar.classList.toggle('hidden', false); // sempre visível: "Excluir todas as notas" mora aqui
     $('#batch-count').textContent = selCount + ' selecionada' + (selCount === 1 ? '' : 's');
     $('#btn-batch-archive').textContent = state.view === 'archived' ? '📦 Desarquivar' : '📦 Arquivar';
   }
@@ -16242,3 +16242,84 @@ window.CadernoVerdePonte = {
   _tx: { putNote: ponteTxPutNote, deleteNote: ponteTxDeleteNote, putBook: ponteTxPutBook },
   _hash: ponteContentHash
 };
+
+/* ---------- Excluir todas as notas (pedido dele, na barra de ações) ----------
+   Move todas as notas ativas para a lixeira pelo caminho normal
+   (saveNotePatch com trashedAt), que a sincronização e a ponte entendem.
+   Notas com senha (isLocked) ficam. Confirmação forte com contagem,
+   aviso da ponte, backup antes e digitar EXCLUIR. */
+function deleteAllNotesTargets() {
+  return state.notes.filter((n) => !n.trashedAt && !n.isLocked);
+}
+function deleteAllNotesProtected() {
+  return state.notes.filter((n) => !n.trashedAt && n.isLocked).length;
+}
+function doDeleteAllNotes() {
+  const notes = deleteAllNotesTargets();
+  const ids = notes.map((n) => n.id);
+  notes.forEach((n) => saveNotePatch({ ...n, trashedAt: nowIso(), updatedAt: nowIso() }));
+  if (notes.some((n) => n.id === state.openNoteId)) state.openNoteId = null;
+  state.selectedIds = [];
+  renderAll();
+  const left = deleteAllNotesProtected();
+  toast(notes.length + (notes.length === 1 ? ' nota movida para a lixeira.' : ' notas movidas para a lixeira.')
+    + (left ? ' ' + left + ' protegida(s) com senha ficaram.' : ''),
+    'Desfazer', () => undoTrash(ids), 10000);
+  return notes.length;
+}
+function askDeleteAllNotes() {
+  const notes = deleteAllNotesTargets();
+  const prot = deleteAllNotesProtected();
+  const trash = state.notes.filter((n) => n.trashedAt).length;
+  if (!notes.length) {
+    toast(prot ? 'Só restam notas protegidas com senha — elas não são excluídas por aqui.' : 'Não há notas para excluir.');
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'app-dialog';
+  const text = document.createElement('p');
+  text.className = 'app-dialog-text';
+  text.textContent = 'Isso move ' + notes.length + ' nota(s) para a lixeira deste caderno. '
+    + 'Dá para restaurar de lá depois; excluir de vez é na lixeira.'
+    + (prot ? ' ' + prot + ' nota(s) protegida(s) com senha ficam — este botão não mexe nelas.' : '')
+    + (trash ? ' As ' + trash + ' nota(s) que já estão na lixeira não são mexidas.' : '')
+    + ' Se a ponte estiver ligada, a exclusão pode se espalhar para os outros cadernos.'
+    + ' Para confirmar, digite EXCLUIR:';
+  wrap.appendChild(text);
+  const backupBtn = document.createElement('button');
+  backupBtn.type = 'button'; backupBtn.className = 'btn-ghost app-dialog-btn';
+  backupBtn.textContent = '⇩ Fazer backup antes';
+  backupBtn.addEventListener('click', () => exportBackupZip());
+  wrap.appendChild(backupBtn);
+  const input = document.createElement('input');
+  input.type = 'text'; input.placeholder = 'EXCLUIR'; input.autocomplete = 'off';
+  input.setAttribute('aria-label', 'Digite EXCLUIR para confirmar');
+  wrap.appendChild(input);
+  const row = document.createElement('div');
+  row.className = 'app-dialog-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.className = 'btn-ghost app-dialog-btn'; cancel.textContent = 'Cancelar';
+  cancel.addEventListener('click', closeModal);
+  const ok = document.createElement('button');
+  ok.type = 'button'; ok.className = 'btn-danger app-dialog-btn'; ok.textContent = 'Excluir todas';
+  ok.addEventListener('click', () => {
+    if (input.value.trim().toUpperCase() !== 'EXCLUIR') {
+      toast('Não excluiu nada: faltou digitar EXCLUIR.');
+      return;
+    }
+    closeModal();
+    doDeleteAllNotes();
+  });
+  row.appendChild(cancel); row.appendChild(ok);
+  wrap.appendChild(row);
+  openModal('Excluir todas as notas', wrap);
+  setTimeout(() => input.focus(), 30);
+}
+(function wireDeleteAllNotes() {
+  const btn = document.getElementById('btn-delete-all-notes');
+  if (btn && !btn.dataset.cvDelAll) {
+    btn.dataset.cvDelAll = '1';
+    btn.addEventListener('click', askDeleteAllNotes);
+  }
+})();
+window.__cvDeleteAllNotes = { ask: askDeleteAllNotes, targets: deleteAllNotesTargets, doIt: doDeleteAllNotes };
